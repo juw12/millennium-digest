@@ -248,3 +248,59 @@ def test_mechanics_bench_result_file_asks_for_novelty_and_a_checked_claim():
     import lab_pool
     schema = lab_pool.result_schema({"id": "lab_mech_261127_1", "dept": "mech"})
     assert '"novelty"' in schema and '"baseline"' in schema and '"lean_claims"' in schema
+
+
+# ---------------------------------------------------------------- Low-Mach Desk (2026-11-29)
+LOWMACH = {"id": "lowmach", "name": "Low-Mach Desk", "slots": 1, "every_hours": 6, "brief": "Low-Mach brief."}
+
+
+def test_low_mach_desk_is_in_the_lab_settings():
+    import lab_pool
+    settings = json.loads((Path(lab.__file__).parent / "lab_departments.json").read_text(encoding="utf-8"))
+    desks = [dept["id"] for dept in settings["departments"]]
+    assert len(desks) == len(set(desks))
+    desk = next(dept for dept in settings["departments"] if dept["id"] == "lowmach")
+    assert desk["slots"] == 1 and desk["every_hours"] == 6 and not desk.get("paused")
+    assert "prize_work/lowmach-<slug>.md" in desk["brief"] and "10.5281/zenodo.24657077" in desk["brief"]
+    assert "Never edit the paper" in desk["brief"] and "Never post, submit or contact anyone" in desk["brief"]
+    assert "$" not in desk["brief"]  # lab_facts.py asks for every named sum in prizes.json; this desk has no prize
+    assert "lowmach" in lab_ideas.CARD_DEPTS and "lowmach" in lab_ideas.FRONTIER_DEPTS
+    assert lab_pool.PRIORITY.index("lowmach") == lab_pool.PRIORITY.index("mech") + 1
+    assert settings["max_open"] == 20
+
+
+def test_low_mach_desk_counts_as_a_research_desk():
+    base = config()
+    with_desk = config()
+    with_desk["departments"].append({**LOWMACH, "slots": 2})
+    assert slot_balance.internal_cap(with_desk) == slot_balance.internal_cap(base) + 1
+
+
+def test_low_mach_desk_without_a_card_works_its_standing_brief(monkeypatch):
+    monkeypatch.setattr(lab_ideas, "_load_quiet", lambda: {"cards": []})
+    job = lab.plan_job(LOWMACH, [], TODAY, 1, {})
+    assert job["id"] == "lab_lowmach_261125_1" and job["dept"] == "lowmach" and "idea_id" not in job
+    assert job["title"] == "Low-Mach Desk: next step"
+    assert job["why"].startswith("Low-Mach brief.") and job["why"].endswith(lab.RESEARCH_RULES)
+    assert not lab.is_internal(job, {})  # a frontier desk: its standing brief is not an internal check
+    assert lab.plan_job(LOWMACH, [], TODAY, 1, {}, frontier_only=True)
+
+
+def test_low_mach_desk_works_its_idea_card_and_the_director_refills_it(monkeypatch):
+    card = {"id": "lowmach-muscl", "dept": "lowmach", "status": "open", "frontier": True, "value": 6, "odds": 0.3,
+            "cost": 1, "title": "discharge law for second-order Roe", "verifier": "v", "kill": "k",
+            "source": "director:x"}
+    bank = {"cards": [card]}
+    monkeypatch.setattr(lab_ideas, "_load_quiet", lambda: bank)
+    monkeypatch.setattr(lab, "_taken_topics", lambda jobs: set())
+    job = lab.plan_job(LOWMACH, [], TODAY, 1, {})
+    assert job["idea_id"] == "lowmach-muscl"
+    assert job["title"] == "Low-Mach Desk: discharge law for second-order Roe"
+    bank["cards"] = []  # an empty bank: the Director's next job is for this desk
+    assert lab_ideas.director_target({"departments": [LOWMACH]}) == ("lowmach", 0)
+
+
+def test_low_mach_desk_result_file_asks_for_novelty_and_a_checked_claim():
+    import lab_pool
+    schema = lab_pool.result_schema({"id": "lab_lowmach_261129_1", "dept": "lowmach"})
+    assert '"novelty"' in schema and '"baseline"' in schema and '"lean_claims"' in schema
