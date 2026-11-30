@@ -43,3 +43,6 @@ lab/lab_state.tmp
 
 # dashboard Lab pool button choice (runtime state)
 pool_mode.json
+
+# Gmail relay address and secret for gmail_relay.py (protected by Windows for this user only)
+gmail_sender.bin

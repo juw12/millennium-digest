@@ -1,18 +1,16 @@
 """Emails Juwen (juwpegatron@gmail.com only) when the automation needs him, e.g. a Gmail sign-in.
 
-Uses the same Gmail relay as the job digest (it can only send to juwpegatron@gmail.com and does not
+Uses the Gmail relay in gmail_relay.py (it can only send to juwpegatron@gmail.com and does not
 depend on the Edge helper being signed in). Each kind of notice is sent at most once per `min_hours`.
 """
 import datetime as dt
 import html
-import importlib.util
 import json
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 STATE_FILE = HERE / "notify_state.json"  # local, git-ignored
 LOG_FILE = HERE / "notify.log"
-JOB_DIGEST = Path(r"C:\Users\juwen_lie\Desktop\automation\1_job-hunting\job-digest\job_digest.py")
 
 
 def _log(text):
@@ -21,10 +19,14 @@ def _log(text):
 
 
 def _relay_sender():
-    spec = importlib.util.spec_from_file_location("job_digest", JOB_DIGEST)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.send_via_gmail
+    # imported here so a problem with the relay fails one notice, not the caller
+    import sys
+
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import gmail_relay
+
+    return gmail_relay.send_via_gmail
 
 
 def notify(key, subject, text, min_hours=12):
