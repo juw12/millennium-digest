@@ -1,5 +1,8 @@
 """Opens a Gmail draft with the PDF already attached; you read it and press Send.
 Exception: send_now() sends follow-ups automatically (user request 2026-11-07, policy auto_send_follow_ups).
+Since 2026-12-02 send_now() sends through the pinned Gmail app first (gmail_app.send_now: Chrome on the
+taskbar, the Gmail that is always signed in) and uses the Edge helper below only when that window is
+already open and signed in, or when the Gmail app could not be used at all.
 
 How it works (no password or API key is stored):
   * Edge runs with its own small profile in automation\\edge_gmail_profile (gitignored), with a local-only
@@ -252,10 +255,35 @@ def compose(to, subject, body, attachment):
 SEND_WAIT_S = 40
 
 
+def helper_signed_in():
+    """True when the Edge helper window is open right now and shows Gmail signed in as GMAIL_ACCOUNT."""
+    return any(signed_in_tab(tab) for tab in tabs() or [])
+
+
 def send_now(to, subject, body):
     """Sends without the user: follow-ups, updates/replies and first contacts (user approvals 2026-11-07).
-    Opens the same signed-in Edge helper window, checks recipient and subject, presses Gmail's Send
-    and waits for Gmail's "Message sent" note. Returns True only when Gmail confirmed the send."""
+    Returns True only when Gmail confirmed the send.
+
+    The pinned Gmail app sends it (user 2026-12-02: that Gmail is the one that is signed in), unless the
+    Edge helper window is already open and signed in. If the app pressed nothing because Gmail did not load
+    there, the Edge helper is tried as before. If the app saw a different recipient, subject or body, or
+    pressed Send without Gmail confirming it, the answer is False and nothing is tried a second time: the
+    caller saves a draft, so one e-mail can never go out twice."""
+    if not helper_signed_in():
+        import gmail_app  # local import: it opens Chrome, and the tests replace it
+
+        sent, note = gmail_app.send_now(to, subject, body)
+        log(f"send_now (pinned Gmail app) to={to} subject={subject!r} confirmed={sent} note={note}")
+        if sent:
+            return True
+        if not note.startswith("NOT_READY"):
+            return False
+    return _send_with_edge_helper(to, subject, body)
+
+
+def _send_with_edge_helper(to, subject, body):
+    """Opens the signed-in Edge helper window, checks recipient and subject, presses Gmail's Send and waits
+    for Gmail's "Message sent" note."""
     started_at = time.time()
     compose_url = outreach.gmail_compose_url(to, subject, body)
     open_compose_tab(compose_url)

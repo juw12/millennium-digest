@@ -1,4 +1,10 @@
-"""Opens a filled-in email in your pinned Gmail app (Chrome, already signed in). Nothing is ever sent.
+"""Opens a filled-in email in your pinned Gmail app (Chrome, already signed in). open_compose() never sends.
+
+Exception: send_now() presses Gmail's Send for the e-mails the lab sends by itself (follow-ups, updates and
+first contacts under outreach_policy.json; user 2026-12-02: the taskbar Gmail is the one that is signed in, use
+it for the automation). It reads the compose window through Windows UI Automation, presses Send only when
+the recipient, the subject and the body are exactly the ones it was given, and reports "sent" only when Gmail
+said so. No keys are typed, so it does not need the window in front.
 
   * Uses the same Chrome (and profile) as the "Gmail" shortcut pinned to the taskbar, so there is no
     separate browser profile and no extra sign-in.
@@ -11,6 +17,7 @@
 
 Standard library + ctypes only, so the desktop .exe can run it in-process.
 """
+import base64
 import ctypes
 import ctypes.wintypes as wintypes
 import os
@@ -197,6 +204,195 @@ def open_compose(to, subject, body, attachment=None, wait=False):
     else:
         threading.Thread(target=run, daemon=False).start()
     return True
+
+
+# ------------------------------------------------------------------ sending without the user
+SEND_LOAD_WAIT_S = 120
+SEND_CONFIRM_WAIT_S = 40
+FOCUS_WAIT_S = 3
+SW_SHOWNOACTIVATE = 4
+HWND_TOPMOST = -1
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
+WM_CLOSE, WM_SYSCOMMAND, SC_MINIMIZE = 0x0010, 0x0112, 0xF020
+
+# Reads one Gmail compose window through UI Automation and, if asked, presses Send. Its last line is the
+# answer: READY, SENT: <how Gmail confirmed>, NOT_READY: <window title>, MISMATCH: <what>, NOT_CONFIRMED.
+# It prints PRESSING just before it presses Send and PRESSED right after, so a check that dies at or after
+# the press is never read as "not sent".
+PRESS_SEND_SCRIPT = r"""
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$element_type = [System.Windows.Automation.AutomationElement]
+$descendants = [System.Windows.Automation.TreeScope]::Descendants
+$everything = [System.Windows.Automation.Condition]::TrueCondition
+$document_condition = New-Object System.Windows.Automation.PropertyCondition(
+    $element_type::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+
+function Squash([string]$text) {
+    return (($text -replace "\s+", " ").Trim())
+}
+
+function Read-Value($element) {
+    $pattern = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        return $pattern.Current.Value
+    }
+    return ""
+}
+
+function Read-Compose([IntPtr]$handle) {
+    $window = $element_type::FromHandle($handle)
+    $found = @{ title = $window.Current.Name; before_subject = @(); addresses = @()
+                subject = $null; body = $null; send = $null }
+    $document = $window.FindFirst($descendants, $document_condition)
+    if (-not $document) { return $found }
+    foreach ($element in $document.FindAll($descendants, $everything)) {
+        $type = $element.Current.ControlType.ProgrammaticName
+        $name = $element.Current.Name
+        if ($type -eq "ControlType.Edit" -and $name -eq "Subject") { $found.subject = $element; continue }
+        if ($type -eq "ControlType.Edit" -and $name -eq "Message Body") { $found.body = $element; continue }
+        if ($type -eq "ControlType.Button" -and $name -like "Send*" -and -not $found.send) { $found.send = $element; continue }
+        if (-not $found.subject -and $name) { $found.before_subject += $name }
+    }
+    # the recipients are the e-mail addresses shown above the Subject field
+    $found.addresses = @($found.before_subject |
+        ForEach-Object { [regex]::Matches($_.ToLower(), "[^\s<>()""',;]+@[^\s<>()""',;]+") } |
+        ForEach-Object { $_.Value } | Sort-Object -Unique)
+    return $found
+}
+
+$handle = [IntPtr][int64]$env:GMAIL_HWND
+$account = $env:GMAIL_ACCOUNT.ToLower()
+$to = $env:GMAIL_TO.ToLower()
+$compose = $null
+$deadline = (Get-Date).AddSeconds([int]$env:GMAIL_LOAD_WAIT_S)
+while ((Get-Date) -lt $deadline) {
+    try { $compose = Read-Compose $handle } catch { $compose = $null }
+    # Gmail fills the fields one after another: wait until the recipient and the body are in as well
+    if ($compose -and $compose.subject -and $compose.body -and $compose.send -and
+        $compose.addresses.Count -gt 0 -and (Read-Value $compose.body)) { break }
+    Start-Sleep -Milliseconds 700
+}
+if (-not $compose) { "NOT_READY: the Gmail window is gone"; exit 0 }
+if (-not ($compose.subject -and $compose.body -and $compose.send)) { "NOT_READY: " + $compose.title; exit 0 }
+if (-not ($compose.title -like "Compose Mail*" -and $compose.title.ToLower().Contains($account))) {
+    "NOT_READY: " + $compose.title; exit 0
+}
+
+if ((Read-Value $compose.subject) -cne $env:GMAIL_SUBJECT) { "MISMATCH: subject"; exit 0 }
+if ((Squash (Read-Value $compose.body)) -cne (Squash $env:GMAIL_BODY)) { "MISMATCH: body"; exit 0 }
+if ($compose.addresses.Count -ne 1 -or $compose.addresses[0] -ne $to) {
+    "MISMATCH: recipients " + ($compose.addresses -join " "); exit 0
+}
+
+if ($env:GMAIL_PRESS_SEND -ne "1") { "READY"; exit 0 }
+
+$send_button = $compose.send.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+"PRESSING"
+$send_button.Invoke()
+"PRESSED"
+$deadline = (Get-Date).AddSeconds([int]$env:GMAIL_SEND_WAIT_S)
+while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 500
+    try {
+        $window = $element_type::FromHandle($handle)
+        $document = $window.FindFirst($descendants, $document_condition)
+    } catch { "SENT: Gmail closed the compose window"; exit 0 }
+    if (-not $document) { continue }
+    foreach ($element in $document.FindAll($descendants, $everything)) {
+        if ($element.Current.Name -like "Message sent*") { "SENT: Gmail said Message sent"; exit 0 }
+    }
+}
+"NOT_CONFIRMED"
+"""
+
+
+def _ask_compose_window(hwnd, to, subject, body, press):
+    """Runs PRESS_SEND_SCRIPT on one compose window and returns its one-line answer."""
+    environment = {
+        **os.environ,
+        "GMAIL_HWND": str(hwnd),
+        "GMAIL_ACCOUNT": outreach.GMAIL_ACCOUNT,
+        "GMAIL_TO": to,
+        "GMAIL_SUBJECT": subject,
+        "GMAIL_BODY": body,
+        "GMAIL_PRESS_SEND": "1" if press else "0",
+        "GMAIL_LOAD_WAIT_S": str(SEND_LOAD_WAIT_S),
+        "GMAIL_SEND_WAIT_S": str(SEND_CONFIRM_WAIT_S),
+    }
+    encoded = base64.b64encode(PRESS_SEND_SCRIPT.encode("utf-16-le")).decode("ascii")  # one block: an error stops it
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+            capture_output=True,
+            text=True,
+            timeout=SEND_LOAD_WAIT_S + SEND_CONFIRM_WAIT_S + 60,
+            creationflags=NO_WINDOW,
+            env=environment,
+        )
+    except subprocess.TimeoutExpired:
+        return "NOT_CONFIRMED: the check did not finish"  # Send may have been pressed
+    except OSError as error:
+        return f"NOT_READY: the check could not start ({error})"
+    return _answer(result.stdout, result.stderr)
+
+
+def _answer(stdout, stderr=""):
+    """The script's last line; a script that stopped after pressing Send counts as pressed, not as unsent."""
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        return "NOT_READY: the check gave no answer " + " ".join(stderr.split())[:200]
+    if lines[-1] in ("PRESSING", "PRESSED"):
+        return "NOT_CONFIRMED: the check stopped after pressing Send"
+    return lines[-1]
+
+
+def _show_without_keyboard(hwnd):
+    """Keeps the compose window on screen and gives the keyboard back to the window you were typing in.
+
+    Gmail finishes loading only in a window that can be seen (a covered or minimised one stays on its
+    loading screen), so the window is put on top of the others. Chrome makes a new window the active one a
+    moment after creating it. Asking the window to minimise itself hands the keyboard back to the window
+    before it (Windows refuses a plain "activate that one" from a program that is not in front); it is then
+    shown again without being activated. No key is typed."""
+    deadline = time.time() + FOCUS_WAIT_S
+    while time.time() < deadline and user32.GetForegroundWindow() != hwnd:
+        time.sleep(0.1)
+    if user32.GetForegroundWindow() == hwnd:
+        user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0)
+        deadline = time.time() + FOCUS_WAIT_S
+        while time.time() < deadline and not user32.IsIconic(hwnd):
+            time.sleep(0.1)
+        user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+    user32.SetWindowPos(
+        wintypes.HWND(hwnd), wintypes.HWND(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    )
+
+
+def send_now(to, subject, body, press=True):
+    """Sends one e-mail from the pinned Gmail app and returns (sent, note).
+
+    sent is True only when Gmail itself confirmed the send. The note starts with SENT, NOT_READY (Chrome is
+    missing, Gmail did not load or is signed out: nothing was pressed), MISMATCH (the window did not show
+    exactly this recipient, subject and body: nothing was pressed) or NOT_CONFIRMED (Send was pressed and
+    Gmail did not confirm: do not send it a second time). press=False checks the window and stops (READY).
+    """
+    command = chrome_command()
+    if command is None:
+        return False, "NOT_READY: Chrome was not found"
+    if not outreach.GMAIL_ACCOUNT:
+        return False, "NOT_READY: no Gmail address in the settings, so the window cannot be checked"
+    before = _chrome_windows()
+    subprocess.Popen(command + ["--app=" + outreach.gmail_compose_url(to, subject, body)])
+    hwnd = _wait_for_compose_window(before)
+    if hwnd is None:
+        return False, "NOT_READY: no Gmail window opened"
+    _show_without_keyboard(hwnd)
+    note = _ask_compose_window(hwnd, to, subject, body, press)
+    if note.startswith("NOT_READY") and user32.IsWindow(hwnd):
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)  # a sign-in or error page, not a draft
+    return note.startswith("SENT"), note
 
 
 def main():
