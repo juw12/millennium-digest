@@ -47,6 +47,15 @@ def _their_words(contact, limit=170):
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "..."
 
 
+def _first_line(note, limit=200):
+    """The first line of an error text, cut at limit. A browser error goes on for thousands of characters
+    (the whole command line of the browser, with no place to break), and one such line made the page wider
+    than the window. The whole text stays in gmail_inbox.json."""
+    lines = [line.strip() for line in str(note or "").splitlines() if line.strip()]
+    first = lines[0] if lines else ""
+    return first if len(first) <= limit else first[:limit].rstrip() + "..."
+
+
 def _gmail_check_line():
     try:
         import gmail_inbox
@@ -58,7 +67,7 @@ def _gmail_check_line():
         return "Gmail is checked every 2 hours."
     at = dt.datetime.fromisoformat(state["at"]).strftime("%d %b %H:%M")
     if not state.get("ok"):
-        return f"Gmail check failed at {at}: {state.get('note', '')}"
+        return f"Gmail check failed at {at}: {_first_line(state.get('note', ''))}"
     return f"Gmail checked {at}; checked again every 2 hours."
 
 

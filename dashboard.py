@@ -622,7 +622,7 @@ td.next {{ color:var(--ink2); }} td.who {{ white-space:nowrap; }} td.acts {{ tex
 .state {{ font-size:12px; font-weight:600; padding:3px 9px; border-radius:999px; background:#f1f5f9; color:var(--ink2); }}
 .s-draft {{ background:#f0fdfa; color:#115e59; }} .s-sent {{ background:#fffbeb; color:#b45309; }} .s-replied {{ background:#ecfdf3; color:#15803d; }}
 .note {{ color:var(--muted); font-size:12.5px; margin:12px 0 0; }}
-.empty {{ color:var(--muted); margin:0; }}
+.empty {{ color:var(--muted); margin:0; overflow-wrap:anywhere; }}
 details summary {{ cursor:pointer; font-weight:600; font-size:14px; }}
 .log {{ font-family:"Cascadia Mono",Consolas,monospace; font-size:12px; color:var(--ink2); background:#f8fafc;
   border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-top:10px; overflow-x:auto; white-space:nowrap; }}
