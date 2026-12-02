@@ -86,6 +86,18 @@ def test_bank_and_lab_use_the_same_swap(folder):
             lab_ideas.save({"cards": [{"id": "one"}]})
         check("lab_ideas.save: a swap refused twice still lands",
               read(lab_ideas.IDEAS) == {"cards": [{"id": "one"}]} and refusing.calls == 3, f"{refusing.calls} tries")
+        # two programs save the bank (the pool and lab.py): each writes its own temporary file
+        used, real_swap, real_pid = [], lab_ideas.swap_in, lab_ideas.os.getpid
+        lab_ideas.swap_in = lambda temp, target: used.append(temp.name) or real_swap(temp, target)
+        try:
+            for pid, card in ((111, "pool"), (222, "lab")):
+                lab_ideas.os.getpid = lambda pid=pid: pid
+                lab_ideas.save({"cards": [{"id": card}]})
+        finally:
+            lab_ideas.swap_in, lab_ideas.os.getpid = real_swap, real_pid
+        check("lab_ideas.save: two programs do not share one temporary file",
+              len(set(used)) == 2 and read(lab_ideas.IDEAS) == {"cards": [{"id": "lab"}]}
+              and [path.name for path in folder.iterdir()] == ["lab_ideas.json"], f"{used}")
     finally:
         lab_ideas.IDEAS = real_bank
     source = (HERE / "lab.py").read_text(encoding="utf-8")

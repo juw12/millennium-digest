@@ -31,6 +31,7 @@ Usage: python lab_ideas.py           ranked idea bank
 """
 import datetime as dt
 import json
+import os
 import re
 import sys
 import time
@@ -107,8 +108,11 @@ def swap_in(temp, target):
 
 
 def save(bank):
-    """Swap the new bank in whole."""
-    temp = IDEAS.with_suffix(".tmp")
+    """Swap the new bank in whole. The temporary file is this program's own: on 2026-12-02 02:22 the pool and
+    lab.py saved in the same second through one lab_ideas.tmp. One swap found its file gone, and the bank was
+    left with the end of the longer text after the end of the shorter one (2,517 characters), so for seven hours
+    no job could settle a card (99 'Extra data' lines in pool.log)."""
+    temp = IDEAS.with_name(f"{IDEAS.stem}.{os.getpid()}.tmp")
     temp.write_text(json.dumps(bank, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     swap_in(temp, IDEAS)
 
