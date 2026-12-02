@@ -29,11 +29,14 @@ that "worked" on such a claim has that win taken back.
 Usage: python lab_ideas.py           ranked idea bank
        python lab_ideas.py --notes   the last notebook lines
 """
+import contextlib
 import datetime as dt
+import functools
 import json
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -59,6 +62,7 @@ NEEDS_LABEL = {"verifier": "verifier", "kill": "kill criterion"}
 NEEDS_TEXT = {"verifier": "an independent check that would confirm the result",
               "kill": "a test of 5 minutes or less that could show the idea cannot work"}
 STOP_WORDS = frozenset("a an and are as at be by for from in is of on or the to via with".split())
+LOCK_WAIT = 30  # seconds a program waits for its turn to change the bank; a change takes milliseconds
 
 
 def _now():
@@ -115,6 +119,75 @@ def save(bank):
     temp = IDEAS.with_name(f"{IDEAS.stem}.{os.getpid()}.tmp")
     temp.write_text(json.dumps(bank, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     swap_in(temp, IDEAS)
+
+
+_TURN = threading.local()
+
+
+def _take_turn(handle):
+    """Lock the first byte of the lock file. Raises OSError while another program holds it."""
+    handle.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _end_turn(handle):
+    try:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass  # closing the file gives the lock back as well
+    handle.close()
+
+
+@contextlib.contextmanager
+def changing():
+    """One program at a time reads the bank, changes it and saves it. The pool and lab.py both do this, and
+    without a turn the later save puts back the bank it read before the other one's change: that change is
+    lost with no error. The turn is a lock on lab_ideas.lock held by the operating system, so a program that
+    dies gives it back. A program that has waited LOCK_WAIT seconds goes ahead without it and says so."""
+    if getattr(_TURN, "depth", 0):  # this program already has the turn (one changing function called another)
+        yield
+        return
+    handle = open(IDEAS.with_suffix(".lock"), "a+b")
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            _take_turn(handle)
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                print(f"lab_ideas: no turn at {IDEAS.name} after {LOCK_WAIT} s, changing it without one",
+                      file=sys.stderr)
+                handle.close()
+                handle = None
+                break
+            time.sleep(0.05)
+    _TURN.depth = 1
+    try:
+        yield
+    finally:
+        _TURN.depth = 0
+        if handle:
+            _end_turn(handle)
+
+
+def changes_bank(function):
+    """For every function that loads the bank, changes it and saves it: the whole of it is one turn."""
+    @functools.wraps(function)
+    def in_turn(*args, **kwargs):
+        with changing():
+            return function(*args, **kwargs)
+    return in_turn
 
 
 def _find(bank, card_id):
@@ -179,6 +252,7 @@ def _record(card, job_id, verdict):
     card["history"] = card["history"][-20:]
 
 
+@changes_bank
 def claim(card_id, job_id):
     bank = load()
     card = _find(bank, card_id)
@@ -189,6 +263,7 @@ def claim(card_id, job_id):
     return True
 
 
+@changes_bank
 def release(job):
     """The job died without a result: its card goes back to the bank (parked after two such losses)."""
     bank = load()
@@ -203,6 +278,7 @@ def release(job):
     return card["status"]
 
 
+@changes_bank
 def reconcile(jobs):
     """Self-heal: a card still claimed by a job that is no longer open goes back to the bank. Returns the ids.
     A card claimed by hand ("manual:<who>") is left alone until that person settles or releases it, and a claim
@@ -298,6 +374,7 @@ def same_idea(title, other):
     return len(shared) / len(mine | theirs) >= 0.8
 
 
+@changes_bank
 def add_cards(dept, proposals, source, trusted=False):
     """Add proposed ideas as open cards. An id that already exists (in any state) is skipped, and so is a worker
     proposal that re-words a card the department already has. A worker job banks the ideas the bank ranks highest:
@@ -327,6 +404,7 @@ def add_cards(dept, proposals, source, trusted=False):
     return [card["id"] for card in fresh]
 
 
+@changes_bank
 def apply_director(job, data):
     """A Director result: 'cards' are added or re-scored, 'kill' entries become dead. Evidence outranks opinion:
     cards that are claimed, won or dead are not touched by 'cards', and a blocked card waits for a person. A
@@ -394,6 +472,7 @@ def verdict_of(job, data, card):
     return "worked" if stated == "worked" else "partial"
 
 
+@changes_bank
 def settle(job, data):
     """Update the job's card from its result. Returns the verdict (None when the job had no card)."""
     bank = load()
@@ -552,6 +631,7 @@ def _supported_class(word, note, claimed, stated):
     return "unconfirmed" if word == "fail" else None
 
 
+@changes_bank
 def apply_referee(referee_job, data, jobs):
     """Carry a Referee's verdicts into the record: the reviewed queue jobs, their idea cards and the notebook.
     The Referee re-ran the work, so its verdict outranks the worker's own claim. It can lower a claimed class,
