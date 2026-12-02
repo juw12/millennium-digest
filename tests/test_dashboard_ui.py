@@ -243,7 +243,9 @@ def check_app_links(page, label):
         page.evaluate("window.__appCalls = []")
         link.click()
         page.wait_for_timeout(100)
-        calls = page.evaluate("window.__appCalls")
+        # The page also asks the app every 10 s whether the data changed (millennium://poll/<stamp>).
+        # Such a call can fall into this wait; it is not the button's.
+        calls = [call for call in page.evaluate("window.__appCalls") if not call.startswith("millennium://poll/")]
         check(calls == [href], f"{label} app button '{href}' reaches the app", f"calls {calls}")
 
 
