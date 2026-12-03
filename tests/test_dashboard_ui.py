@@ -161,6 +161,7 @@ def check_search(page, label):
         name = search.evaluate("s => s.closest('[data-fbox]').getAttribute('data-fbox')")
         box = f'[data-fbox="{name}"]'
         before = visible_items(page, box)
+        total = expected_items(page, box, "all")  # a search also shows matches below the "Show all" fold
         first_text = page.eval_on_selector_all(
             f"{box} [data-kind]",
             f"els => {{ const e = els.find({VISIBLE_JS}); return e ? (e.getAttribute('data-text') || e.textContent) : ''; }}",
@@ -176,8 +177,8 @@ def check_search(page, label):
             f"{box} [data-kind]",
             f"els => els.filter({VISIBLE_JS}).map(e => (e.getAttribute('data-text') || e.textContent).toLowerCase())",
         )
-        check(0 < len(shown_texts) <= before and all(word in text for text in shown_texts),
-              f"{label} search '{name}' filters to matching items", f"'{word}' -> {len(shown_texts)} of {before}")
+        check(0 < len(shown_texts) <= total and all(word in text for text in shown_texts),
+              f"{label} search '{name}' filters to matching items", f"'{word}' -> {len(shown_texts)} of {total}")
         search.fill("zzzzqqqq-no-match")
         page.wait_for_timeout(150)
         check(visible_items(page, box) == 0 and page.locator(f"{box} .fempty").is_visible(),
