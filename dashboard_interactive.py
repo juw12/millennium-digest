@@ -148,6 +148,8 @@ def status_chips():
         when = at.strftime("%H:%M") if age_h < 20 else at.strftime("%d %b")
         if not state.get("ok"):
             chips.append(f'<span class="chip bad" title="{html.escape(state.get("note", ""))}"><span class="dot"></span>Gmail check failed {when}</span>')
+        elif state.get("list_only"):
+            chips.append(f'<span class="chip warn" title="{html.escape(state.get("note", ""))}"><span class="dot"></span>Gmail: replies only {when}</span>')
         elif age_h > 3:
             chips.append(f'<span class="chip warn"><span class="dot"></span>Gmail checked {when}</span>')
         else:
