@@ -16,6 +16,8 @@ What one check does, per contact in contacts_log.json that is drafted, sent or r
       - the answer is saved as a reply draft inside that Gmail thread, so it threads correctly;
   * your message after their last reply -> marked answered;
   * a follow-up due under the 21-day rule (outreach.followups) is saved as a draft in the thread too.
+If the Edge helper profile is signed out, the check still looks for replies in the list of the pinned Gmail app
+(gmail_list_check.py: search pages only, nothing is opened, pressed or drafted); the rest waits for the sign-in.
 While an arXiv endorsement is being asked for (endorsement.py), mail from arXiv to this account is read as well
 and saved to ../inbox/; it is never answered.
 You read the draft in Gmail and press Send; the next check sees it was sent.
@@ -480,9 +482,10 @@ def check(dry_run=False):
     return events
 
 
-def _save_state(ok, note, events):
+def _save_state(ok, note, events, list_only=False):
     STATE_FILE.write_text(json.dumps({
         "at": dt.datetime.now().isoformat(timespec="seconds"), "ok": ok, "note": note, "events": events,
+        "list_only": list_only,
     }, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -535,17 +538,59 @@ def check_soon():
     minutes instead of at the next 2-hourly check. Stops as soon as Gmail shows something new."""
     for delay in SOON_DELAYS_S:
         time.sleep(delay)
-        if run_once(False) == 0 and load_state().get("events"):
+        # these runs wait for "sent", which the list check cannot see: no Gmail windows for nothing
+        if run_once(False, list_check=False) == 0 and load_state().get("events"):
             return 0
     return 0
 
 
-def run_once(dry_run):
+LIST_ONLY_NOTE = ("Replies only, read from the list of the taskbar Gmail. Reading the reply texts, noticing your "
+                  "sent e-mails and thread drafts need one sign-in in the Edge helper window.")
+
+
+def _list_check(dry_run):
+    """The Edge helper is signed out: look for replies in the pinned Gmail app (gmail_list_check.py).
+    Returns the exit code, or None when that Gmail could not be read either."""
+    try:
+        import gmail_list_check
+
+        ledger = outreach.load_ledger()
+        before = json.dumps(ledger, sort_keys=True)
+        events, note = gmail_list_check.check(ledger, dry_run=dry_run)
+    except Exception:
+        log("list check failed: " + traceback.format_exc().strip().replace("\n", " / "))
+        return None
+    if events is None:
+        log(f"list check failed: {note}")
+        return None
+    for line in events or ["no news"]:
+        print(line)
+    print(LIST_ONLY_NOTE)
+    if dry_run:
+        return 0
+    if json.dumps(ledger, sort_keys=True) != before:
+        outreach.save_ledger(ledger)
+    _save_state(True, LIST_ONLY_NOTE, events, list_only=True)
+    log("checked (Gmail list only): " + (" | ".join(events) if events else "no news"))
+    if events:
+        _rebuild_dashboard()
+        try:
+            gmail_list_check.notify(events)
+        except Exception as notice_error:  # the notice must never undo a finished check
+            log(f"reply notice failed: {notice_error}")
+    return 0
+
+
+def run_once(dry_run, list_check=True):
     try:
         events = check(dry_run=dry_run)
     except Exception as error:
         note = str(error)
         log("check failed: " + traceback.format_exc().strip().replace("\n", " / "))
+        if list_check and "signed out" in note:
+            answer = _list_check(dry_run)
+            if answer is not None:
+                return answer
         if not dry_run and "signed out" in note:
             try:
                 import notify_juwen

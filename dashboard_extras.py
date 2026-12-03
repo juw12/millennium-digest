@@ -68,6 +68,9 @@ def _gmail_check_line():
     at = dt.datetime.fromisoformat(state["at"]).strftime("%d %b %H:%M")
     if not state.get("ok"):
         return f"Gmail check failed at {at}: {_first_line(state.get('note', ''))}"
+    if state.get("list_only"):
+        return (f"Gmail checked {at} for replies only (taskbar Gmail). The full check needs one sign-in "
+                "in the Edge helper window.")
     return f"Gmail checked {at}; checked again every 2 hours."
 
 

@@ -208,6 +208,15 @@ replies are queued for the next AI session, which writes and sends them; the che
 (`--dry-run` reads only, `--quiet` skips the message box). Last result: `gmail_inbox.json`, log:
 `gmail_inbox.log` (both local).
 
+**When the helper profile is signed out**, the check still looks for replies (`gmail_list_check.py`): it
+opens one Gmail search page in the Chrome of the taskbar "Gmail" shortcut, reads the result list through
+Windows UI Automation and closes the window again (about 10 seconds, on top, without taking the
+keyboard). A new e-mail from a contact sets the contact to *replied* (so no follow-up goes to someone who
+answered), shows on the dashboard and is mailed to you as a notice. It reads only the first words, never
+opens a conversation or a compose window, presses nothing and drafts nothing; reading the full reply,
+noticing your own sent e-mails and thread drafts wait for the sign-in. The dashboard then says
+"Gmail: replies only". Tests: `python tests/test_gmail_list_check.py`.
+
 ## The automation's own watch (`clay_watch.py`)
 
 Watched pages are not a to-do for you. Every weekly run, `clay_watch.py`:
