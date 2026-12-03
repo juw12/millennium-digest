@@ -8,14 +8,18 @@ What one check does:
   * one search for mail FROM the watched contacts: one Gmail window on top for about 10 seconds;
   * a row that was not seen before is a reply. One more search per contact finds whose it is. The ledger
     entry becomes "replied" (so no follow-up goes to someone who answered), the dashboard shows it and a
-    notice e-mail goes to you.
-What it cannot do (the full check after the Edge sign-in does these): read more of a reply than the first
-words, notice your own sent e-mails, save drafts inside a thread.
+    notice e-mail goes to you;
+  * the new reply is then opened once and read (read_reply), so gmail_inbox.py can save its text and queue
+    the answer as the full check does. Gmail shows the e-mail as read after that; the notice e-mail to you
+    carries its text.
+What it cannot do (the full check after the Edge sign-in does these): notice e-mails you sent by hand,
+save drafts inside a thread, read arXiv's mail.
 
 Safety rules. On 2026-12-03 a conversation that had been left open showed an old draft in its reply box,
 and that draft was sent. So this check
-  * opens search pages only: never a conversation, never a compose window;
-  * presses nothing in Gmail and types no key;
+  * opens search pages, and from one only the conversation of a reply that is new; never a conversation
+    whose row shows a draft, never a compose window; a conversation that shows a reply box is not read;
+  * presses nothing in Gmail except the link of that one row, and types no key;
   * always closes the window it opened, also after an error.
 
     python gmail_list_check.py     look now and print what would be reported; changes nothing
@@ -50,6 +54,9 @@ LOAD_WAIT_S = 45
 CLOSE_WAIT_S = 5
 NUDGE_EVERY_S = 2.0
 ADDRESSES_PER_SEARCH = 12
+READ_TRIES = 3  # checks that try to open a new reply before it stays "first words only"
+ROW_WORDS = 60  # this much of a row's first words finds the row again
+NOTICE_TEXT = 4000  # characters of a reply in the notice e-mail
 WATCHED_STATES = {"drafted", "sent", "replied"}
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
@@ -128,6 +135,131 @@ while ((Get-Date) -lt $deadline) {
 "NOT_READY: " + $title + " (" + $problem + ")"
 """
 
+# Opens the conversation of one row of a Gmail search page and prints what the conversation shows. The row
+# is the one whose text contains GMAIL_ROW_WORDS (the first row when that is empty). First line: OPENED,
+# DRAFT (the row or the conversation shows a draft: nothing was read), SIGNED_OUT, NOT_SEARCH: <address>
+# or NOT_READY: <window title>. After OPENED: "TITLE | <window title>", then one "EL | <type> | <text>"
+# line per element, in page order. The only thing it presses is the link of that row.
+OPEN_REPLY_SCRIPT = r"""
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$element_type = [System.Windows.Automation.AutomationElement]
+$control_type = [System.Windows.Automation.ControlType]
+$descendants = [System.Windows.Automation.TreeScope]::Descendants
+$everything = [System.Windows.Automation.Condition]::TrueCondition
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$document_condition = New-Object System.Windows.Automation.PropertyCondition(
+    $element_type::ControlTypeProperty, $control_type::Document)
+$checkbox_condition = New-Object System.Windows.Automation.PropertyCondition(
+    $element_type::ControlTypeProperty, $control_type::CheckBox)
+$link_condition = New-Object System.Windows.Automation.PropertyCondition(
+    $element_type::ControlTypeProperty, $control_type::Hyperlink)
+$address_condition = New-Object System.Windows.Automation.PropertyCondition(
+    $element_type::NameProperty, "Address and search bar")
+
+function Squash([string]$text) {
+    return (($text -replace "\s+", " ").Trim())
+}
+
+$handle = [IntPtr][int64]$env:GMAIL_HWND
+$account = $env:GMAIL_ACCOUNT.ToLower()
+$words = Squash $env:GMAIL_ROW_WORDS
+$link = $null
+$title = ""
+$problem = "the page is not readable yet"
+$deadline = (Get-Date).AddSeconds([int]$env:GMAIL_LOAD_WAIT_S)
+while ((Get-Date) -lt $deadline -and -not $link) {
+    Start-Sleep -Milliseconds 900
+    try { $window = $element_type::FromHandle($handle) } catch { "NOT_READY: the Gmail window is gone"; exit 0 }
+    try {
+        $title = $window.Current.Name
+        $bar = $window.FindFirst($descendants, $address_condition)
+        if ($bar) {
+            $pattern = $null
+            $address = ""
+            if ($bar.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+                $address = $pattern.Current.Value
+            }
+            if ($address -like "*accounts.google.com*") { "SIGNED_OUT"; exit 0 }
+            if ($address -and $address -notlike "*#search/*") { "NOT_SEARCH: " + $address; exit 0 }
+        }
+        if (-not ($title -like "Search results*" -and $title.ToLower().Contains($account))) {
+            $problem = "not a search page of " + $account
+            continue
+        }
+        $document = $window.FindFirst($descendants, $document_condition)
+        if (-not $document) { continue }
+        $problem = "the row was not found"
+        foreach ($box in $document.FindAll($descendants, $checkbox_condition)) {
+            $name = Squash $box.Current.Name
+            if (-not $name) { continue }  # the box that selects every row
+            $head = $name
+            if ($words) {
+                $at = $name.IndexOf($words)
+                if ($at -lt 0) { continue }
+                $head = $name.Substring(0, $at)
+            }
+            if ($head -cmatch "\bDrafts?\b") { "DRAFT"; exit 0 }
+            # the link of this row: looked for inside the row only, never in the whole list
+            $part = $walker.GetParent($box)
+            while ($part -and $part.Current.ControlType -eq $control_type::DataItem -and -not $link) {
+                $link = $part.FindFirst($descendants, $link_condition)
+                $part = $walker.GetParent($part)
+            }
+            break
+        }
+        if ($link -and $words) {
+            $start = $words.Substring(0, [Math]::Min(30, $words.Length))
+            if (-not (Squash $link.Current.Name).Contains($start)) {
+                $link = $null
+                $problem = "the link of the row was not found"
+            }
+        }
+    } catch { $problem = $_.Exception.Message; $link = $null; continue }
+}
+if (-not $link) { "NOT_READY: " + $title + " (" + $problem + ")"; exit 0 }
+
+$link.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+$problem = "the conversation did not open"
+$lines_before = -1
+$deadline = (Get-Date).AddSeconds([int]$env:GMAIL_LOAD_WAIT_S)
+while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 900
+    try { $window = $element_type::FromHandle($handle) } catch { "NOT_READY: the Gmail window is gone"; exit 0 }
+    $lines = @()
+    $has_message = $false
+    $reply_box = $false
+    try {
+        $title = $window.Current.Name
+        if ($title -like "Search results*") { continue }
+        $document = $window.FindFirst($descendants, $document_condition)
+        if (-not $document) { continue }
+        foreach ($element in $document.FindAll($descendants, $everything)) {
+            try {  # Gmail swaps parts of the page all the time: an element that is gone is skipped
+                $name = $element.Current.Name
+                $type = $element.Current.ControlType.ProgrammaticName -replace "ControlType\.", ""
+            } catch { continue }
+            if ($type -eq "Edit" -and $name -eq "Message Body") { $reply_box = $true }
+            if (-not $name) { continue }
+            if ($type -eq "ListItem") { $has_message = $true }
+            $lines += "EL | " + $type + " | " + (Squash $name)
+        }
+    } catch { $problem = $_.Exception.Message; continue }
+    if ($reply_box) { "DRAFT"; exit 0 }
+    $problem = "the conversation did not settle"
+    if ($has_message -and $lines.Count -eq $lines_before) {
+        "OPENED"
+        "TITLE | " + $title
+        $lines
+        exit 0
+    }
+    $lines_before = $lines.Count
+}
+"NOT_READY: " + $title + " (" + $problem + ")"
+"""
+
 # Chrome asks "Leave site?" when a page has unsaved text. A search page has none, so this is a safety net.
 PRESS_LEAVE_SCRIPT = r"""
 Add-Type -AssemblyName UIAutomationClient
@@ -151,13 +283,14 @@ def log(text):
 
 # ---------------------------------------------------------------- reading one search page
 
-def _powershell(script, hwnd, timeout):
+def _powershell(script, hwnd, timeout, **settings):
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     environment = {
         **os.environ,
         "GMAIL_HWND": str(hwnd),
         "GMAIL_ACCOUNT": outreach.GMAIL_ACCOUNT,
         "GMAIL_LOAD_WAIT_S": str(LOAD_WAIT_S),
+        **settings,
     }
     try:
         result = subprocess.run(
@@ -172,7 +305,7 @@ def _powershell(script, hwnd, timeout):
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return f"NOT_READY: the window could not be read ({type(error).__name__})"
-    return result.stdout
+    return result.stdout or ""
 
 
 def _read_window(hwnd):
@@ -222,9 +355,9 @@ def _close(hwnd):
     return _wait_closed(hwnd)
 
 
-def read_search(query):
-    """(rows, note) for one Gmail search in the pinned Gmail app. rows is a list of row texts, empty when
-    nothing matched, and None when Gmail could not be read (the note says why)."""
+def _open_search(query):
+    """(window, note) of a new window of the pinned Gmail app with this search; the window is None when
+    there is none, and the note says why."""
     command = gmail_app.chrome_command()
     if command is None:
         return None, "Chrome was not found"
@@ -235,18 +368,34 @@ def read_search(query):
     hwnd = gmail_app._wait_for_compose_window(before)
     if hwnd is None:
         return None, "no Gmail window opened"
+    return hwnd, ""
+
+
+def _read_and_close(hwnd, read):
+    """read(hwnd) for a window this check opened. The window is closed afterwards, whatever happened.
+    `read` returns a tuple that starts with the answer line."""
     answer = "NOT_READY: the check stopped"
-    rows = []
     done = threading.Event()
     try:
         gmail_app._show_without_keyboard(hwnd)
         threading.Thread(target=_keep_readable, args=(hwnd, done), daemon=True).start()
-        answer, rows = _read_window(hwnd)
+        result = read(hwnd)
+        answer = result[0]
+        return result
     finally:
         done.set()
         # NOT_SEARCH: another part of the lab opened a Gmail window in the same second and this is that one
         if not answer.startswith("NOT_SEARCH") and not _close(hwnd):
             log(f"list check: the Gmail window {hwnd} did not close ({answer})")
+
+
+def read_search(query):
+    """(rows, note) for one Gmail search in the pinned Gmail app. rows is a list of row texts, empty when
+    nothing matched, and None when Gmail could not be read (the note says why)."""
+    hwnd, note = _open_search(query)
+    if hwnd is None:
+        return None, note
+    answer, rows = _read_and_close(hwnd, _read_window)
     if answer == "ROWS":
         return rows, ""
     if answer == "EMPTY":
@@ -254,6 +403,146 @@ def read_search(query):
     if answer == "SIGNED_OUT":
         return None, "the pinned Gmail app is signed out"
     return None, answer
+
+
+# ---------------------------------------------------------------- reading one reply
+
+def _open_conversation(hwnd, first_words):
+    """(answer, title, elements) of OPEN_REPLY_SCRIPT for one search window; elements are (type, text)."""
+    output = _powershell(OPEN_REPLY_SCRIPT, hwnd, 2 * LOAD_WAIT_S + 30, GMAIL_ROW_WORDS=first_words[:ROW_WORDS])
+    lines = [line.rstrip("\r\n") for line in output.splitlines() if line.strip()]
+    if not lines:
+        return "NOT_READY: the window gave no answer", "", []
+    title = ""
+    elements = []
+    for line in lines[1:]:
+        if line.startswith("TITLE | "):
+            title = line[len("TITLE | "):].strip()
+        elif line.startswith("EL | "):
+            kind, _, text = line[len("EL | "):].partition(" | ")
+            elements.append((kind.strip(), text.strip()))
+    return lines[0].strip(), title, elements
+
+
+def message_time(text, today=None):
+    """When a message was sent, from its date cell: "Sat 7 Nov, 00:30", "7 Nov 2025, 00:30",
+    "09:12 (3 hours ago)", "Nov 7, 2026, 12:30 AM". Midnight of the day when no time is shown."""
+    today = today or dt.date.today()
+    text = re.sub(r"\(.*?\)", "", text.replace("\u202f", " ")).strip()
+    clock = re.search(r"(\d{1,2}):(\d{2})(?:\s?([AaPp])[Mm])?", text)
+    hour = minute = 0
+    if clock:
+        hour, minute = int(clock.group(1)), int(clock.group(2))
+        half = (clock.group(3) or "").lower()
+        if half == "p" and hour < 12:
+            hour += 12
+        if half == "a" and hour == 12:
+            hour = 0
+        text = text[:clock.start()] + text[clock.end():]
+    day = row_day(text.strip(" ,"), today)
+    try:
+        return dt.datetime(day.year, day.month, day.day, hour, minute)
+    except ValueError:
+        return dt.datetime(day.year, day.month, day.day)
+
+
+def _message_blocks(elements):
+    """The elements of each message of a conversation page. A message starts at a list item that is soon
+    followed by a date cell; a bullet point inside an e-mail is a list item too, without one."""
+    starts = []
+    for index, (kind, text) in enumerate(elements):
+        if kind != "ListItem":
+            continue
+        ahead = elements[index + 1:index + 14]
+        stop = next((number for number, (other, _) in enumerate(ahead) if other == "ListItem"), len(ahead))
+        if any(other == "DataItem" and re.search(r"\d{1,2}:\d{2}", words) for other, words in ahead[:stop]):
+            starts.append(index)
+    return [elements[start:end] for start, end in zip(starts, starts[1:] + [len(elements)])]
+
+
+def _message(block, account, today):
+    """{'sender', 'date', 'text', 'mine', 'open'} of one message block. Only an open (expanded) message
+    shows its text and whom it went to."""
+    cells = [text for kind, text in block if kind == "DataItem"]
+    date_text = next((text for text in cells if re.search(r"\d{1,2}:\d{2}", text)), "")
+    sender = next((text for text in cells if text and text != date_text), "")
+    details = next((index for index, item in enumerate(block) if item == ("Button", "Show details")), None)
+    lines = []
+    glue = False  # the text after a link continues the line of the link
+    for kind, text in block[details + 1:] if details is not None else []:
+        if (kind, text) in (("Button", "Show trimmed content"), ("Hyperlink", "Reply"), ("Hyperlink", "Forward"),
+                            ("Hyperlink", "Reply all"), ("Button", "Add reaction"), ("Group", "Side panel")):
+            break
+        if kind == "Text" and not text:
+            lines.append("")
+            glue = False
+        elif kind == "Text" and glue and lines:
+            lines[-1] = f"{lines[-1]} {text}"
+            glue = False
+        elif kind == "Text":
+            lines.append(text)
+        elif kind == "Hyperlink":
+            if lines and lines[-1]:
+                lines[-1] = f"{lines[-1]} {text}"
+            else:
+                lines.append(text)
+            glue = True
+    to_line = next((text for kind, text in block if kind == "Group" and text.startswith("to ")), "")
+    return {
+        "sender": sender,
+        "date": message_time(date_text, today),
+        "text": re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip(),
+        # an e-mail of the account shows its address, and "me" is not among the people it went to
+        "mine": account.lower() in sender.lower() or bool(to_line and not re.search(r"\bme\b", to_line)),
+        "open": details is not None,
+    }
+
+
+def parse_conversation(title, elements, account, first_words="", today=None):
+    """The reply in a conversation page: {'name', 'date', 'text', 'subject', 'answered'}, or None.
+
+    It is the open message, not sent from `account`, whose text starts with the first words of the row
+    (the row of a from: search shows the newest message of that sender); without such a start, the last
+    open message that is not from `account`. 'answered': a message from `account` comes after it."""
+    messages = [_message(block, account, today) for block in _message_blocks(elements)]
+    theirs = [number for number, message in enumerate(messages) if message["open"] and not message["mine"] and message["text"]]
+    if not theirs:
+        return None
+    start = " ".join(first_words.split())[:40].lower()
+    matching = [number for number in theirs if start and " ".join(messages[number]["text"].split()).lower().startswith(start)]
+    number = (matching or theirs)[-1]
+    message = messages[number]
+    subject = title
+    marker = title.lower().rfind(" - " + account.lower())
+    if marker > 0:
+        subject = title[:marker]
+    return {
+        "name": message["sender"],
+        "date": message["date"],
+        "text": message["text"],
+        "subject": subject.strip(),
+        "answered": any(later["mine"] for later in messages[number + 1:]),
+    }
+
+
+def read_reply(address, first_words, today=None):
+    """(message, note): opens the conversation of the newest e-mail from `address` whose row starts with
+    `first_words` and reads that e-mail. message is {'from', 'name', 'date', 'text', 'subject', 'answered'},
+    or None when it could not be read (the note says why). Gmail shows the e-mail as read afterwards."""
+    hwnd, note = _open_search(_query([address]))
+    if hwnd is None:
+        return None, note
+    answer, title, elements = _read_and_close(hwnd, lambda window: _open_conversation(window, first_words))
+    if answer == "DRAFT":
+        return None, "the conversation holds a draft, so it was not opened"
+    if answer == "SIGNED_OUT":
+        return None, "the pinned Gmail app is signed out"
+    if answer != "OPENED":
+        return None, answer
+    message = parse_conversation(title, elements, outreach.GMAIL_ACCOUNT, first_words, today)
+    if message is None:
+        return None, "the e-mail was not found in the conversation"
+    return {"from": address, **message}, ""
 
 
 # ---------------------------------------------------------------- what a row says
@@ -374,9 +663,42 @@ def _record(entry, key, row, first_look, dry_run, today):
     return f"{name} replied on {day:%d %b}: {words!r} (seen in the Gmail list only)"
 
 
-def check(ledger, dry_run=False, search=None, today=None):
+def _read_replies(entries, events, reader, on_reply, today):
+    """Opens and reads the replies that were seen in the list and not read yet (at most READ_TRIES checks
+    try). The event line of a reply that was read shows its time and its own first words; on_reply(entry,
+    message) does the caller's bookkeeping and returns more event lines."""
+    for entry in entries:
+        seen = entry.get("reply_seen_in_list")
+        if not seen or seen.get("read") or entry.get("state") != "replied" or seen.get("read_tries", 0) >= READ_TRIES:
+            continue
+        name = entry.get("name", entry["to"])
+        seen["read_tries"] = seen.get("read_tries", 0) + 1
+        try:
+            message, note = reader(entry["to"].lower(), seen.get("first_words", ""))
+        except Exception as error:  # a reply that cannot be opened must not undo the check
+            message, note = None, f"{type(error).__name__}: {error}"
+        if message is None:
+            log(f"list check: the reply of {name} was not read ({note}), try {seen['read_tries']} of {READ_TRIES}")
+            continue
+        seen["read"] = True
+        seen["message_at"] = message["date"].strftime("%Y-%m-%dT%H:%M")
+        line = f"{name} replied on {message['date']:%d %b %H:%M}: {message['text'][:120]!r}"
+        listed = [index for index, event in enumerate(events) if event.startswith(f"{name} replied on ")]
+        if listed:
+            events[listed[-1]] = line
+        else:
+            events.append(line)
+        if on_reply:
+            events += on_reply(entry, message)
+    return events
+
+
+def check(ledger, dry_run=False, search=None, today=None, reader=None, on_reply=None):
     """Marks new replies in `ledger` (the caller saves it). Returns (events, note): events is a list of
-    lines, or None when Gmail could not be read, and then the note says why."""
+    lines, or None when Gmail could not be read, and then the note says why.
+
+    reader: read_reply, or None to leave the conversations closed (first words only). A dry run opens none,
+    because opening one marks the e-mail as read."""
     search = search or read_search
     today = today or dt.date.today()
     entries = latest_entries(ledger)
@@ -410,20 +732,28 @@ def check(ledger, dry_run=False, search=None, today=None):
             entry.setdefault("seen_list_rows", [])
     for row in new_rows.values():
         events.append(f"A new e-mail from a contact, sender not found: {row['snippet'][:120]!r}")
+    if reader and not dry_run:
+        events = _read_replies(entries, events, reader, on_reply, today)
     return events, ""
 
 
-def notify(events):
-    """One notice e-mail to Juwen per check that found a reply (the relay only writes to his own address)."""
+def notify(events, read=()):
+    """One notice e-mail to Juwen per check that found a reply (the relay only writes to his own address).
+    read: (name, text) of the replies that were read; their text goes into the e-mail."""
     replies = [line for line in events if " replied on " in line]
     if not replies:
         return False
     import notify_juwen
 
-    text = "\n\n".join(replies) + (
-        "\n\nOpen Gmail to read it. Only the first words were read (through the taskbar Gmail). "
-        "The full text is saved and your answer is drafted after the Edge helper window is signed in once."
-    )
+    text = "\n\n".join(replies)
+    for name, words in read:
+        text += f"\n\n----- {name} wrote -----\n{words[:NOTICE_TEXT]}" + ("\n[...]" if len(words) > NOTICE_TEXT else "")
+    if read:
+        text += ("\n\nRead through the taskbar Gmail, so Gmail shows it as read. The text is saved in the lab's "
+                 "inbox folder and an AI session is queued for the answer.")
+    if len(read) < len(replies):
+        text += ("\n\nOf a reply marked '(seen in the Gmail list only)' only the first words were read. "
+                 "Open Gmail to read it; the lab tries to read it again at the next check.")
     return notify_juwen.notify("reply_seen_in_list", "A contact replied", text, min_hours=0)
 
 

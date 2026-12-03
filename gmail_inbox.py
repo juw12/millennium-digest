@@ -16,8 +16,10 @@ What one check does, per contact in contacts_log.json that is drafted, sent or r
       - the answer is saved as a reply draft inside that Gmail thread, so it threads correctly;
   * your message after their last reply -> marked answered;
   * a follow-up due under the 21-day rule (outreach.followups) is saved as a draft in the thread too.
-If the Edge helper profile is signed out, the check still looks for replies in the list of the pinned Gmail app
-(gmail_list_check.py: search pages only, nothing is opened, pressed or drafted); the rest waits for the sign-in.
+If the Edge helper profile is signed out, the check still finds replies through the pinned Gmail app
+(gmail_list_check.py): a new reply is opened once, read and saved to ../inbox/, the answer is written to
+../outbox/ and queued for an AI session as above. Only what needs the helper waits for the sign-in: the
+draft inside the Gmail thread and noticing e-mails you sent by hand.
 While an arXiv endorsement is being asked for (endorsement.py), mail from arXiv to this account is read as well
 and saved to ../inbox/; it is never answered.
 You read the draft in Gmail and press Send; the next check sees it was sent.
@@ -328,6 +330,7 @@ def sync_contact(context, ledger, entry, dry_run=False):
     first_sync = "seen_messages" not in entry
     seen = set(entry.get("seen_messages", []))
     entry_day = dt.date.fromisoformat(entry["date"])
+    in_list = entry.get("reply_seen_in_list") or {}  # gmail_list_check.py found it while this check could not run
 
     sent_after_entry = [(when, thread) for when, thread in mine if when.date() >= entry_day]
     if entry["state"] == "drafted" and sent_after_entry:
@@ -349,7 +352,9 @@ def sync_contact(context, ledger, entry, dry_run=False):
             continue
         known = first_sync and entry.get("replied_date") and when.date() <= dt.date.fromisoformat(entry["replied_date"])
         seen.add(key)
-        if known:
+        if in_list.get("message_at") == f"{when:%Y-%m-%dT%H:%M}":
+            continue  # read and saved through the pinned Gmail app
+        if known and (not in_list or in_list.get("read")):
             continue  # already handled before this tool existed
         if when.date() < entry_day:
             continue  # belongs to an earlier exchange
@@ -544,19 +549,53 @@ def check_soon():
     return 0
 
 
-LIST_ONLY_NOTE = ("Replies only, read from the list of the taskbar Gmail. Reading the reply texts, noticing your "
-                  "sent e-mails and thread drafts need one sign-in in the Edge helper window.")
+LIST_ONLY_NOTE = ("Checked through the taskbar Gmail: a new reply is found, read and saved. Noticing e-mails you "
+                  "sent by hand and drafts inside a Gmail thread need one sign-in in the Edge helper window.")
+
+
+def _reply_keeper(ledger, read):
+    """on_reply for gmail_list_check.check: what sync_contact does with a new reply, for one that was read in
+    the pinned Gmail app. The answer is written to ../outbox/ and queued for an AI session; it is not drafted
+    inside the Gmail thread (that needs the Edge helper). `read` collects (name, text) for the notice e-mail."""
+
+    def on_reply(entry, message):
+        name = entry.get("name", entry["to"])
+        message = {**message, "text": _strip_quote(message["text"])}
+        subject = message.get("subject", "")
+        incoming = save_incoming(entry, message, subject)
+        entry["seen_messages"] = sorted(set(entry.get("seen_messages", [])) | {_key(message)})
+        _release_holds(ledger, entry.get("topic"))
+        read.append((name, message["text"]))
+        if message.get("answered"):
+            entry.pop("reply_draft", None)
+            _queue_ai_answer(name, entry, incoming, answered=True)
+            history.record("watch", f"{name} replied; it was already answered from this account")
+            return [f"  saved in {incoming.name}; already answered from this account: no draft; an AI session reads the reply"]
+        path, _, generated = write_answer(entry, message, subject)
+        entry["reply_draft"] = {
+            "file": str(path), "incoming": str(incoming), "gmail": False, "generated": generated,
+            "for": _key(message), "at": dt.datetime.now().isoformat(timespec="seconds"),
+            "question": "?" in message["text"],
+        }
+        _queue_ai_answer(name, entry, path)
+        history.record("watch", f"{name} replied; the reply is saved and your answer was drafted in {path.name}")
+        return [f"  saved in {incoming.name}; answer drafted ({'hand-written' if not generated else 'generated'}) "
+                f"in {path.name}; an AI session is queued for it"]
+
+    return on_reply
 
 
 def _list_check(dry_run):
     """The Edge helper is signed out: look for replies in the pinned Gmail app (gmail_list_check.py).
     Returns the exit code, or None when that Gmail could not be read either."""
+    read = []
     try:
         import gmail_list_check
 
         ledger = outreach.load_ledger()
         before = json.dumps(ledger, sort_keys=True)
-        events, note = gmail_list_check.check(ledger, dry_run=dry_run)
+        events, note = gmail_list_check.check(
+            ledger, dry_run=dry_run, reader=gmail_list_check.read_reply, on_reply=_reply_keeper(ledger, read))
     except Exception:
         log("list check failed: " + traceback.format_exc().strip().replace("\n", " / "))
         return None
@@ -571,11 +610,11 @@ def _list_check(dry_run):
     if json.dumps(ledger, sort_keys=True) != before:
         outreach.save_ledger(ledger)
     _save_state(True, LIST_ONLY_NOTE, events, list_only=True)
-    log("checked (Gmail list only): " + (" | ".join(events) if events else "no news"))
+    log("checked (taskbar Gmail): " + (" | ".join(events) if events else "no news"))
     if events:
         _rebuild_dashboard()
         try:
-            gmail_list_check.notify(events)
+            gmail_list_check.notify(events, read)
         except Exception as notice_error:  # the notice must never undo a finished check
             log(f"reply notice failed: {notice_error}")
     return 0
@@ -586,11 +625,11 @@ def run_once(dry_run, list_check=True):
         events = check(dry_run=dry_run)
     except Exception as error:
         note = str(error)
-        log("check failed: " + traceback.format_exc().strip().replace("\n", " / "))
         if list_check and "signed out" in note:
             answer = _list_check(dry_run)
             if answer is not None:
-                return answer
+                return answer  # the log says "checked (taskbar Gmail)"; no error text for a check that worked
+        log("check failed: " + traceback.format_exc().strip().replace("\n", " / "))
         if not dry_run and "signed out" in note:
             try:
                 import notify_juwen

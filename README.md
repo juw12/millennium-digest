@@ -208,14 +208,18 @@ replies are queued for the next AI session, which writes and sends them; the che
 (`--dry-run` reads only, `--quiet` skips the message box). Last result: `gmail_inbox.json`, log:
 `gmail_inbox.log` (both local).
 
-**When the helper profile is signed out**, the check still looks for replies (`gmail_list_check.py`): it
+**When the helper profile is signed out**, the check still finds replies (`gmail_list_check.py`): it
 opens one Gmail search page in the Chrome of the taskbar "Gmail" shortcut, reads the result list through
 Windows UI Automation and closes the window again (about 10 seconds, on top, without taking the
 keyboard). A new e-mail from a contact sets the contact to *replied* (so no follow-up goes to someone who
-answered), shows on the dashboard and is mailed to you as a notice. It reads only the first words, never
-opens a conversation or a compose window, presses nothing and drafts nothing; reading the full reply,
-noticing your own sent e-mails and thread drafts wait for the sign-in. The dashboard then says
-"Gmail: replies only". Tests: `python tests/test_gmail_list_check.py`.
+answered). Its conversation is then opened once and read: the text is saved to `../inbox/`, the answer is
+written to `../outbox/` and queued for an AI session, the dashboard shows it and a notice e-mail with the
+text goes to you. Gmail shows that e-mail as read afterwards. The check presses only the link of that one
+row, never opens a conversation whose row shows a draft or a compose window, types no key and always
+closes its window. If the reply cannot be opened, you get its first words and the next two checks try
+again. Only two things wait for the sign-in: noticing e-mails you sent by hand, and the answer draft
+inside the Gmail thread. The dashboard then says "Gmail checked (taskbar)".
+Tests: `python tests/test_gmail_list_check.py`.
 
 ## The automation's own watch (`clay_watch.py`)
 

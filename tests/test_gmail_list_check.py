@@ -1,4 +1,4 @@
-"""Checks the reply check through the list of the pinned Gmail app without Chrome or Gmail.
+"""Checks the reply check through the pinned Gmail app without Chrome or Gmail.
 
     python tests/test_gmail_list_check.py
 
@@ -25,6 +25,35 @@ FAILURES = []
 TODAY = dt.date(2026, 12, 3)
 OLD_ROW = "me , Ada 3 , A question about bounds , has attachment, 6 Nov , Hi, I think this is predicted by the paper"
 NEW_ROW = "unread, me , Ben 2 , Re: Another question , 07:51 , Dear sender, thank you, the effect is known since 1999"
+
+
+# A conversation page as UI Automation shows it: an older e-mail of the lab (closed), the reply (open, with a
+# link, a bullet point and the quoted e-mail under it) and the lab's answer (open).
+CONVERSATION_TITLE = "Re: Another question - lab@example.org - Gmail"
+CONVERSATION = [
+    ("Button", "Back to Search Results"), ("Button", "Print all"), ("Text", "Re: Another question"),
+    ("ListItem", "Lab Fri 20 Nov, 12:21 Dear Professor Example, I have a question"),
+    ("DataItem", "Lab"), ("DataItem", "Fri 20 Nov, 12:21"), ("CheckBox", "Not starred"),
+    ("Group", "Dear Professor Example, I have a question"),
+    ("ListItem", "Ben Example 07:51 (2 hours ago) to me Dear sender, thank you"),
+    ("Group", "Ben Example"), ("Text", "Ben Example"), ("DataItem", "Ben Example"),
+    ("Group", "07:51 (2 hours ago) Not starred"), ("DataItem", "07:51 (2 hours ago)"), ("CheckBox", "Not starred"),
+    ("Button", "Reply"), ("Button", "More message options"), ("Group", "to me Show details"),
+    ("Text", "to"), ("Text", "me"), ("Button", "Show details"),
+    ("Text", "Dear sender,"), ("Text", ""), ("Text", "thank you, the effect is known since 1999, see"),
+    ("Hyperlink", "arXiv:9901.00001"), ("Text", "and two points:"),
+    ("ListItem", "Section 4 has the proof"), ("Text", "Section 4 has the proof"), ("Text", ""),
+    ("Text", "Best,"), ("Text", "Ben"), ("Text", ""),
+    ("Text", "On Fri, 20 Nov 2026 at 12:21, Lab wrote:"), ("Text", "Dear Professor Example, I have a question"),
+    ("ListItem", "Lab lab@example.org 08:40 (1 hour ago) to Ben Thank you"),
+    ("Text", "Lab lab@example.org"), ("DataItem", "Lab lab@example.org"), ("DataItem", "08:40 (1 hour ago)"),
+    ("Button", "Reply"), ("Group", "to Ben Show details"), ("Button", "Show details"),
+    ("Text", "Thank you very much."), ("Button", "Show trimmed content"),
+    ("Hyperlink", "Reply"), ("Hyperlink", "Forward"), ("Group", "Side panel"), ("TabItem", "Calendar"),
+]
+REPLY = {"from": "ben@example.org", "name": "Ben Example", "date": dt.datetime(2026, 12, 3, 7, 51),
+         "text": "Dear sender,\n\nthank you, the effect is known since 1999. Is section 4 what you mean?",
+         "subject": "Re: Another question", "answered": False}
 
 
 def check(name, passed, detail=""):
@@ -74,6 +103,103 @@ def reading_checks():
     check("day: a time is today, a day is the latest such day, a year is kept", days == {
         "07:51": TODAY, "6 Nov": dt.date(2026, 11, 6), "Nov 6": dt.date(2026, 11, 6), "24 Dec": dt.date(2025, 12, 24),
         "6 Nov 2025": dt.date(2025, 11, 6), "06/11/2025": dt.date(2025, 11, 6), "??": TODAY}, str(days))
+
+
+def conversation_checks():
+    times = {text: gmail_list_check.message_time(text, TODAY) for text in (
+        "Sat 7 Nov, 00:30", "07:51 (2 hours ago)", "7 Nov 2025, 23:05", "Nov 7, 2026, 12:30 AM", "Nov 7, 2026, 1:05 PM", "??")}
+    check("message time: day and time are read, a time alone is today", times == {
+        "Sat 7 Nov, 00:30": dt.datetime(2026, 11, 7, 0, 30), "07:51 (2 hours ago)": dt.datetime(2026, 12, 3, 7, 51),
+        "7 Nov 2025, 23:05": dt.datetime(2025, 11, 7, 23, 5), "Nov 7, 2026, 12:30 AM": dt.datetime(2026, 11, 7, 0, 30),
+        "Nov 7, 2026, 1:05 PM": dt.datetime(2026, 11, 7, 13, 5), "??": dt.datetime(2026, 12, 3)}, str(times))
+
+    found = gmail_list_check.parse_conversation(CONVERSATION_TITLE, CONVERSATION, "lab@example.org", "Dear sender, thank you", TODAY)
+    check("conversation: the reply is found with its sender, time and subject",
+          found and found["name"] == "Ben Example" and found["date"] == dt.datetime(2026, 12, 3, 7, 51)
+          and found["subject"] == "Re: Another question", str(found))
+    text = found["text"] if found else ""
+    check("conversation: its lines, the blank lines and a link inside a line are kept",
+          text.startswith("Dear sender,\n\nthank you, the effect is known since 1999, see arXiv:9901.00001 and two points:\n"), text)
+    check("conversation: a bullet point inside the e-mail does not end it",
+          "Section 4 has the proof\n\nBest,\nBen" in text, text)
+    check("conversation: the lab's own e-mails are not part of it", "Thank you very much." not in text and "I have a question" in text, text)
+    check("conversation: the quoted e-mail is cut off by the Gmail check",
+          gmail_inbox._strip_quote(text).endswith("Best,\nBen"), gmail_inbox._strip_quote(text))
+    check("conversation: an answer from the account after the reply is noticed", found and found["answered"] is True, str(found))
+    unanswered = CONVERSATION[:CONVERSATION.index(("ListItem", "Lab lab@example.org 08:40 (1 hour ago) to Ben Thank you"))]
+    found = gmail_list_check.parse_conversation(CONVERSATION_TITLE, unanswered, "lab@example.org", "", TODAY)
+    check("conversation: without the first words the last open e-mail of the other side is taken",
+          found and found["answered"] is False and found["text"].startswith("Dear sender,"), str(found))
+    last = CONVERSATION.index(("ListItem", "Lab lab@example.org 08:40 (1 hour ago) to Ben Thank you"))
+    only_mine = CONVERSATION[:8] + CONVERSATION[last:]
+    check("conversation: no open e-mail of the other side is 'not found', not the lab's own text",
+          gmail_list_check.parse_conversation(CONVERSATION_TITLE, only_mine, "lab@example.org", "Dear sender", TODAY) is None)
+    no_address = [(kind, text.replace("Lab lab@example.org", "Lab")) for kind, text in only_mine]
+    check("conversation: an own e-mail that shows no address is known by whom it went to",
+          gmail_list_check.parse_conversation(CONVERSATION_TITLE, no_address, "lab@example.org", "", TODAY) is None)
+
+
+def reply_checks():
+    """The check opens a new reply once, in a real run only, and tries again when that fails."""
+    def book_with_reply(reader, dry_run=False, on_reply=None):
+        book = ledger()
+        search, asked = searches({"ben@example.org": [NEW_ROW]})
+        events, note = gmail_list_check.check(book, dry_run=dry_run, search=search, today=TODAY, reader=reader, on_reply=on_reply)
+        return book, events
+
+    opened = []
+
+    def reader(address, first_words):
+        opened.append((address, first_words))
+        return dict(REPLY), ""
+
+    kept = []
+    book, events = book_with_reply(reader, on_reply=lambda entry, message: kept.append((entry["to"], message["text"])) or ["  saved"])
+    ben = book["contacts"][1]
+    check("read: the new reply is opened once, found by its address and first words",
+          opened == [("ben@example.org", "Dear sender, thank you, the effect is known since 1999")], str(opened))
+    check("read: the event shows the time and the text; the caller's lines follow it",
+          events == ["Ben Example replied on 03 Dec 07:51: " + repr(REPLY["text"][:120]), "  saved"], str(events))
+    check("read: the ledger knows it was read and when the e-mail was sent",
+          ben["state"] == "replied" and ben["reply_seen_in_list"].get("read") is True
+          and ben["reply_seen_in_list"].get("message_at") == "2026-12-03T07:51" and kept == [("ben@example.org", REPLY["text"])], str(ben))
+    search, asked = searches({"ben@example.org": [NEW_ROW]})
+    events, note = gmail_list_check.check(book, search=search, today=TODAY, reader=reader)
+    check("read: a reply that was read is not opened again", events == [] and len(opened) == 1, str(opened))
+
+    opened.clear()
+    book, events = book_with_reply(reader, dry_run=True)
+    check("read: a dry run opens no conversation", opened == [] and len(events) == 1 and "seen in the Gmail list only" in events[0], str(events))
+    book, events = book_with_reply(None)
+    check("read: without a reader the conversation stays closed", len(events) == 1 and "seen in the Gmail list only" in events[0], str(events))
+
+    tries = []
+
+    def broken(address, first_words):
+        tries.append(address)
+        return None, "the conversation holds a draft, so it was not opened"
+
+    book, events = book_with_reply(broken)
+    ben = book["contacts"][1]
+    check("unreadable: the reply is still reported with its first words and the contact is replied",
+          len(events) == 1 and "seen in the Gmail list only" in events[0] and ben["state"] == "replied"
+          and not ben["reply_seen_in_list"].get("read"), str(events))
+    for _ in range(4):
+        search, asked = searches({"ben@example.org": [NEW_ROW]})
+        events, note = gmail_list_check.check(book, search=search, today=TODAY, reader=broken)
+    check("unreadable: three checks try, then no more Gmail windows for it", len(tries) == 3 and events == [], str(tries))
+
+    book, events = book_with_reply(broken)
+    search, asked = searches({"ben@example.org": [NEW_ROW]})
+    events, note = gmail_list_check.check(book, search=search, today=TODAY, reader=reader)
+    check("unreadable: a later check that can read it reports the text",
+          len(events) == 1 and events[0].startswith("Ben Example replied on 03 Dec 07:51") and book["contacts"][1]["reply_seen_in_list"]["read"] is True, str(events))
+
+    def raises(address, first_words):
+        raise OSError("the window broke")
+
+    book, events = book_with_reply(raises)
+    check("unreadable: a reader that breaks does not undo the check", len(events) == 1 and book["contacts"][1]["state"] == "replied", str(events))
 
 
 def ledger_checks():
@@ -216,6 +342,79 @@ def window_checks(folder):
     check("window: no Gmail window is an error", gmail_list_check.read_search("x") == (None, "no Gmail window opened"))
 
 
+def reply_window_checks():
+    """read_reply: one search window, the conversation script, the window closed."""
+    asked = []
+
+    def conversation(answer, title="", elements=()):
+        def run(hwnd, first_words):
+            asked.append((hwnd, first_words))
+            return answer, title, list(elements)
+        return run
+
+    seen = window_with("ROWS")
+    gmail_list_check._open_conversation = conversation("OPENED", CONVERSATION_TITLE, CONVERSATION)
+    message, note = gmail_list_check.read_reply("ben@example.org", "Dear sender, thank you", TODAY)
+    url = seen["opened"][0][-1] if seen["opened"] else ""
+    check("reply window: the search page of that contact is opened, never a conversation link or a compose window",
+          url.startswith("--app=https://mail.google.com/mail/u/0/#search/from%3Aben%40example.org") and "view=cm" not in url, url)
+    check("reply window: the reply comes back with the address and the window is closed",
+          message and message["from"] == "ben@example.org" and message["name"] == "Ben Example"
+          and message["text"].startswith("Dear sender,") and seen["closed"] == [(77, gmail_app.WM_CLOSE)], str((message, seen)))
+    check("reply window: the row is looked for by its first words", asked == [(77, "Dear sender, thank you")], str(asked))
+
+    seen = window_with("ROWS")
+    gmail_list_check._open_conversation = conversation("DRAFT")
+    message, note = gmail_list_check.read_reply("ben@example.org", "Dear sender", TODAY)
+    check("reply window: a conversation that holds a draft is not read, and the window is closed",
+          message is None and "draft" in note and len(seen["closed"]) == 1, str((message, note)))
+    seen = window_with("ROWS")
+    gmail_list_check._open_conversation = conversation("NOT_READY: Gmail (the row was not found)")
+    message, note = gmail_list_check.read_reply("ben@example.org", "Dear sender", TODAY)
+    check("reply window: a row that is not found is an error", message is None and "row was not found" in note and len(seen["closed"]) == 1, note)
+    seen = window_with("ROWS")
+    gmail_list_check._open_conversation = conversation("OPENED", CONVERSATION_TITLE, CONVERSATION[:3])
+    message, note = gmail_list_check.read_reply("ben@example.org", "Dear sender", TODAY)
+    check("reply window: a conversation without the e-mail is an error", message is None and "not found" in note, note)
+    seen = window_with("ROWS", window=None)
+    check("reply window: no Gmail window is an error", gmail_list_check.read_reply("ben@example.org", "x") == (None, "no Gmail window opened"))
+
+
+def keeper_checks(folder):
+    """gmail_inbox does for a reply read in the pinned Gmail app what the full check does, without a thread draft."""
+    jobs = []
+    gmail_inbox.INBOX_DIR = Path(folder) / "inbox"
+    gmail_inbox.OUTBOX_DIR = Path(folder) / "outbox"
+    gmail_inbox.OUTBOX_DIR.mkdir()
+    gmail_inbox._queue_ai_answer = lambda name, entry, path, answered=False: jobs.append((Path(path).name, answered))
+    gmail_inbox.history = types.SimpleNamespace(record=lambda kind, text, **extra: None)
+    book = ledger()
+    book["contacts"][1].update(topic="T", hold_until="2026-12-20")
+    ben = book["contacts"][1]
+    read = []
+    quoted = {**REPLY, "text": REPLY["text"] + "\n\nOn Fri, 20 Nov 2026 at 12:21, Lab wrote:\nmy question"}
+    lines = gmail_inbox._reply_keeper(book, read)(ben, quoted)
+    saved = sorted(path.name for path in gmail_inbox.INBOX_DIR.glob("*.txt"))
+    answers = sorted(path.name for path in gmail_inbox.OUTBOX_DIR.glob("*.txt"))
+    incoming = (gmail_inbox.INBOX_DIR / saved[0]).read_text(encoding="utf-8") if saved else ""
+    check("keeper: the reply is saved with sender, time and subject, without the quoted e-mail",
+          saved == ["T_Example_20261203-0751.txt"] and "From: Ben Example <ben@example.org>" in incoming
+          and "Subject: Re: Another question" in incoming and incoming.rstrip().endswith("what you mean?"), incoming)
+    check("keeper: the answer is written to the outbox and queued for an AI session",
+          answers == ["T_Example_reply_20261203.txt"] and jobs == [("T_Example_reply_20261203.txt", False)], str((answers, jobs)))
+    check("keeper: the ledger has the draft (not in Gmail), the question mark and no hold",
+          ben["reply_draft"]["gmail"] is False and ben["reply_draft"]["question"] is True and "hold_until" not in ben
+          and len(ben["seen_messages"]) == 1, str(ben))
+    check("keeper: the text goes to the notice and the lines say where things are",
+          read == [("Ben Example", REPLY["text"])] and "T_Example_20261203-0751.txt" in lines[0] and "AI session" in lines[0], str(lines))
+
+    jobs.clear()
+    ben = ledger()["contacts"][1]
+    lines = gmail_inbox._reply_keeper({"contacts": [ben]}, [])(ben, {**REPLY, "answered": True})
+    check("keeper: a reply already answered from the account gets no draft, only a job to read it",
+          "reply_draft" not in ben and jobs == [("X_Example_20261203-0751.txt", True)] and "already answered" in lines[0], str((jobs, lines)))
+
+
 def inbox_with(folder, error, list_answer):
     """gmail_inbox with its own browser check failing with `error` and the list check answering `list_answer`."""
     calls = {"list": [], "saved": [], "notice": [], "reply_notice": [], "dashboard": 0}
@@ -227,8 +426,9 @@ def inbox_with(folder, error, list_answer):
     def full_check(dry_run=False):
         raise RuntimeError(error)
 
-    def list_check(book, dry_run=False):
+    def list_check(book, dry_run=False, reader=None, on_reply=None):
         calls["list"].append(dry_run)
+        calls["reader"] = reader
         if list_answer[0] and not dry_run:
             book["contacts"][1]["state"] = "replied"
         return list_answer
@@ -239,7 +439,7 @@ def inbox_with(folder, error, list_answer):
     outreach.save_ledger = lambda book: calls["saved"].append(book)
     gmail_inbox.outreach = outreach
     gmail_list_check.check = list_check
-    gmail_list_check.notify = lambda events: calls["reply_notice"].append(events)
+    gmail_list_check.notify = lambda events, read=(): calls["reply_notice"].append(events)
     sys.modules["notify_juwen"] = types.SimpleNamespace(gmail_sign_in_needed=lambda where: calls["notice"].append(where))
     return calls
 
@@ -253,6 +453,9 @@ def inbox_checks(folder):
     state = gmail_inbox.load_state()
     check("inbox: signed-out helper + a reply in the list -> the check succeeds as 'replies only'",
           code == 0 and state.get("ok") is True and state.get("list_only") is True and state.get("events") == reply, str(state))
+    check("inbox: the check may open a new reply", calls.get("reader") is gmail_list_check.read_reply, str(calls))
+    log_text = gmail_inbox.LOG.read_text(encoding="utf-8")
+    check("inbox: the log has one line for the check and no error text", "checked (taskbar Gmail)" in log_text and "Traceback" not in log_text, log_text)
     check("inbox: the ledger is saved, the dashboard rebuilt and you are told once",
           len(calls["saved"]) == 1 and calls["dashboard"] == 1 and calls["reply_notice"] == [reply] and calls["notice"] == [], str(calls))
 
@@ -289,15 +492,25 @@ def inbox_checks(folder):
 
 def main():
     reading_checks()
+    conversation_checks()
     ledger_checks()
+    reply_checks()
     real_notify = gmail_list_check.notify
+    real_read_reply = gmail_list_check.read_reply
     with tempfile.TemporaryDirectory() as folder:
         window_checks(folder)
+        reply_window_checks()
+        keeper_checks(folder)
         sent = inbox_checks(folder)
     told = real_notify(["Ben Example replied on 03 Dec: 'Dear sender' (seen in the Gmail list only)"])
     check("notice: a reply is mailed to you once, at any hour", told is True and len(sent) == 1 and sent[0][3] == 0
           and "Ben Example replied" in sent[0][2], str(sent))
     check("notice: no reply, no e-mail", real_notify(["A new e-mail from a contact, sender not found: 'x'"]) is False and len(sent) == 1)
+    check("notice: first words only -> it says so", "only the first words were read" in sent[0][2], sent[0][2])
+    real_notify(["Ben Example replied on 03 Dec 07:51: 'Dear sender'"], [("Ben Example", REPLY["text"])])
+    check("notice: a reply that was read is mailed with its text",
+          len(sent) == 2 and "----- Ben Example wrote -----" in sent[1][2] and "what you mean?" in sent[1][2]
+          and "first words" not in sent[1][2], sent[-1][2])
 
     print(f"\n{len(FAILURES)} failed" if FAILURES else "\nall checks passed")
     return 1 if FAILURES else 0
