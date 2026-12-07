@@ -176,6 +176,12 @@ def main():
             print(line)
         return
     LOG_DIR.mkdir(exist_ok=True)
+    try:  # before the lock: a Copilot run of three hours must not hide a lab that stands still
+        import lab_doctor
+        for line in lab_doctor.check():
+            log(line)
+    except Exception as error:
+        log(f"lab doctor error: {error}")
     if LOCK.exists() and hours_since(dt.datetime.fromtimestamp(LOCK.stat().st_mtime).isoformat()) < 3:
         return
     LOCK.write_text(str(os.getpid()))

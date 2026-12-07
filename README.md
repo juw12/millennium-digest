@@ -156,6 +156,11 @@ python -m PyInstaller --noconfirm --onedir --windowed --name "Millennium Dashboa
   so the lab works continuously (target 8 finished steps a day, `lab_departments.json`). Milestones and dates live
   in `lab_targets.json`. `lab/index.html` is a live three.js scene (Paper style, like Cairn Founder Studio) that
   re-reads `lab/lab_state.js` every minute; the dashboard header links to it ("3D Lab").
+- **Lab doctor** (`lab_doctor.py`, called by `ai_watchdog.py` every 30 min, since 2026-12-07): when the pool has
+  refused every job for an hour, or a "Millennium ..." scheduled task has failed two runs in a row, it posts one
+  repair goal to the Cairn autopilot queue with the evidence; the agent follows `REPAIR.md` (repair the cause, never
+  the alarm; a failing research gate becomes an idea card for its desk). One order per problem per 24 h (pool) or
+  72 h (task); if Cairn does not take it, Juwen gets one email. Test: `python tests/test_lab_doctor.py`.
 - **Parallel lab pool** (`lab_pool.py`, task "Millennium lab pool" every 10 min): lab jobs no longer go to the
   one-at-a-time Cairn autopilot. Up to `pool.workers` jobs (default 3) run at once as separate OpenCode / Copilot
   CLI processes; workers write `lab_results/<id>.json`, the pool merges them, retries a failed run once with the
