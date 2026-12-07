@@ -24,6 +24,10 @@ is never followed (only the link is removed), and a file that is in use is left 
  5. Always: a link (junction) that points at a folder it sits inside. Such a link makes every tool that follows
     links walk in a circle (2026-11-25: one panel copy tree linked back to review_panel, and git and OpenCode's
     snapshot listed 840,000 file names instead of 220,000 on every step). Only the link goes.
+ 6. Always: a shell output that OpenCode saved (its data folder, shell/<project>/sh_*.out) and that is larger
+    than `capture_max_gb`. No worker reads that much back; it is a command that printed in a circle
+    (2026-12-03: one worker's loop over a goal's ancestors never left "G1" and wrote 62 GB in 90 minutes, which
+    filled the drive and paused the lab for three days). Each removal is written to logs/disk_guard_removed.log.
 
 Under `stop_free_gb` the pool starts no new jobs (lab_pool.fill asks pool_may_start) and one e-mail is sent.
 Limits live in lab_departments.json under "disk_guard"; the defaults are below.
@@ -57,6 +61,7 @@ DEFAULTS = {
     "archive_mb": 20,
     "cache_cold_days": 3,
     "full_pass_minutes": 60,       # a full pass at most this often while there is enough room
+    "capture_max_gb": 1,           # a saved shell output of OpenCode above this size is a runaway print loop
 }
 SCRATCH_PREFIXES = (".scratch_", "_scratch_", "scratch_", "review_scratch", "review_panel_scratch")
 SCRATCH_PARENTS = (".scratch", "scratch")
@@ -510,10 +515,36 @@ def cold_caches(root, tracked, limits, now, dry_run):
     return report
 
 
+# ------------------------------------------------------------------ 6. runaway shell outputs of OpenCode
+
+def capture_dir():
+    """Where OpenCode saves the output of every shell command a worker runs: <project>/sh_<id>.out."""
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode" / "shell"
+
+
+def runaway_captures(folder, limits, dry_run):
+    report = {"freed": 0, "removed": 0, "busy": 0, "files": []}
+    for path in Path(folder).glob("*/sh_*.out"):
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size <= limits["capture_max_gb"] * GB:
+            continue
+        if dry_run or remove_file(path):
+            report["freed"] += size
+            report["removed"] += 1
+            report["files"].append(str(path))
+        else:
+            report["busy"] += 1  # the command still runs: it goes at the first pass after it ended
+    return report
+
+
 # ------------------------------------------------------------------ one pass
 
-def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say=print):
-    """Returns the summary dict; `say` gets one line per step."""
+def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say=print, captures=None):
+    """Returns the summary dict; `say` gets one line per step. `captures` = OpenCode's shell output folder
+    (capture_dir()); without it step 6 is left out, so a pass over another lab folder never touches it."""
     root = Path(root)
     log_dir = Path(log_dir) if log_dir else HERE / "logs"
     limits = limits or config()
@@ -567,6 +598,14 @@ def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say
             removed_log.append(f"link that pointed at its own parent folder\t{path}")
     if loops:
         say(f"links that pointed at their own parent folder: {len(loops)} ({', '.join(loops[:3])})")
+    runaway = runaway_captures(captures, limits, dry_run) if captures else {"freed": 0, "removed": 0, "busy": 0}
+    if runaway["removed"] or runaway["busy"]:
+        summary["steps"]["shell_outputs"] = runaway
+        say(f"runaway shell outputs: {runaway['removed']} files, {runaway['freed'] / GB:.2f} GB, "
+            f"{runaway['busy']} still being written")
+        if not dry_run:
+            removed_log.extend(f"shell output above {limits['capture_max_gb']:g} GB\t{path}"
+                               for path in runaway["files"])
     if removed_log:
         log_dir.mkdir(parents=True, exist_ok=True)
         with open(log_dir / "disk_guard_removed.log", "a", encoding="utf-8") as handle:
@@ -577,7 +616,7 @@ def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say
     summary["steps"]["logs"] = logs
     say(f"old worker logs and archives: {logs['removed']} files, {logs['freed'] / GB:.2f} GB")
 
-    freed = scratch["freed"] + panel["freed"] + logs["freed"]
+    freed = scratch["freed"] + panel["freed"] + logs["freed"] + runaway["freed"]
     if pressure and before + freed / GB < limits["low_free_gb"]:
         caches = cold_caches(root, tracked, limits, now, dry_run)
         summary["steps"]["caches"] = caches
@@ -601,6 +640,7 @@ def _alive(pid):
 def main(arguments):
     root = Path(arguments[arguments.index("--root") + 1]) if "--root" in arguments else ROOT
     log_dir = HERE / "logs"
+    captures = None if "--root" in arguments else capture_dir()
     limits = config()
     free = free_gb(root)
     if "--status" in arguments:
@@ -609,7 +649,7 @@ def main(arguments):
         return
     dry_run = "--dry-run" in arguments
     if dry_run:
-        summary = full_pass(root, log_dir, limits, dry_run=True)
+        summary = full_pass(root, log_dir, limits, dry_run=True, captures=captures)
         print(f"would free {summary['freed'] / GB:.2f} GB (free now {free:.1f} GB)")
         return
     log_dir.mkdir(exist_ok=True)
@@ -630,7 +670,7 @@ def main(arguments):
     lock.write_text(str(os.getpid()))
     lines = []
     try:
-        summary = full_pass(root, log_dir, limits, say=lines.append)
+        summary = full_pass(root, log_dir, limits, say=lines.append, captures=captures)
         state.update({"last_pass": time.time(), "free_gb": summary.get("free_after_gb"),
                       "freed_gb": round(summary["freed"] / GB, 2), "pressure": summary["pressure"]})
         state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")

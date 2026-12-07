@@ -143,6 +143,34 @@ def main():
                                 capture_output=True, text=True).stdout.strip()
         check("git sees no tracked file changed or deleted", status == "", status)
 
+        # OpenCode's saved shell outputs: only the one above the limit goes, and not while its command still writes
+        captures = base / "opencode" / "shell"
+        small_limit = dict(LIMITS, capture_max_gb=100_000 / disk_guard.GB)
+        runaway = write(captures / "project1" / "sh_loop.out", b"G1 ancestor of G1\n" * 20_000)
+        normal = write(captures / "project1" / "sh_normal.out", "42 tests passed\n")
+        other = write(captures / "project1" / "notes.bin", os.urandom(200_000))
+        without = disk_guard.full_pass(lab, logs, small_limit, now=now, say=lambda line: None)
+        check("a pass that is not given the shell output folder leaves it alone",
+              runaway.exists() and "shell_outputs" not in without["steps"])
+        dry = disk_guard.full_pass(lab, logs, small_limit, dry_run=True, now=now, say=lambda line: None,
+                                   captures=captures)
+        check("dry run reports the runaway shell output and leaves it",
+              dry["steps"]["shell_outputs"]["removed"] == 1 and dry["freed"] >= 360_000 and runaway.exists())
+        with open(runaway, "ab"):
+            busy = disk_guard.full_pass(lab, logs, small_limit, now=now, say=lambda line: None, captures=captures)
+        check("a shell output that is still being written stays",
+              runaway.exists() and busy["steps"]["shell_outputs"]["busy"] == 1)
+        said = []
+        gone = disk_guard.full_pass(lab, logs, small_limit, now=now, say=said.append, captures=captures)
+        check("runaway shell output removed once its command ended",
+              not runaway.exists() and gone["steps"]["shell_outputs"]["removed"] == 1 and gone["freed"] >= 360_000)
+        check("normal shell output and other files there kept", normal.exists() and other.exists())
+        check("the pass says so in its log line", any("runaway shell outputs: 1 files" in line for line in said), said)
+        check("the removed shell output is logged", "sh_loop.out" in
+              (logs / "disk_guard_removed.log").read_text(encoding="utf-8"))
+        check("no runaway, no line", "shell_outputs" not in disk_guard.full_pass(
+            lab, logs, small_limit, now=now, say=lambda line: None, captures=captures)["steps"])
+
         disk_guard.tracked_files = lambda root: None
         write(lab / ".scratch_x" / "left.bin", b"0" * 1000)
         blind = disk_guard.full_pass(lab, logs, LIMITS, now=now + 30 * 24 * HOUR, say=lambda line: None)
