@@ -34,7 +34,9 @@ drive made a pass run past the task's own 30-minute limit; the scheduler killed 
 refused while it held the lock, so the task failed run after run). After `max_minutes` the pass starts nothing
 new and returns normally, after `hash_max_gb` it stops reading files to compare them, and it walks each scratch
 folder once instead of twice. What a pass did not reach is done by the next one: a stopped pass asks for the
-next pass after `resume_minutes` instead of `full_pass_minutes`.
+next pass after `resume_minutes` instead of `full_pass_minutes`. The task queues a trigger that arrives while a
+pass still runs instead of refusing it (MultipleInstancesPolicy Queue), so a slow pass can never show up as a
+failed run again; every pass also writes how long it took, so a creeping pass is visible in the log.
 
 Under `stop_free_gb` the pool starts no new jobs (lab_pool.fill asks pool_may_start) and one e-mail is sent.
 Limits live in lab_departments.json under "disk_guard"; the defaults are below.
@@ -788,16 +790,19 @@ def main(arguments):
         pass
     lock.write_text(str(os.getpid()))
     lines = []
+    started = time.monotonic()
     try:
         summary = full_pass(root, log_dir, limits, say=lines.append, captures=captures)
+        minutes = (time.monotonic() - started) / 60
         state.update({"last_pass": time.time(), "free_gb": summary.get("free_after_gb"),
                       "freed_gb": round(summary["freed"] / GB, 2), "pressure": summary["pressure"],
-                      "stopped": summary.get("stopped")})
+                      "stopped": summary.get("stopped"), "last_minutes": round(minutes, 1)})
         state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
         after = summary.get("free_after_gb", free)
         with open(log_dir / "disk_guard.log", "a", encoding="utf-8") as handle:
             handle.write(f"{dt.datetime.now():%Y-%m-%d %H:%M}  free {summary['free_before_gb']} -> {after} GB"
-                         f"{' (low space)' if summary['pressure'] else ''}; " + "; ".join(lines) + "\n")
+                         f"{' (low space)' if summary['pressure'] else ''}; took {minutes:.1f} min; "
+                         + "; ".join(lines) + "\n")
         if after < limits["stop_free_gb"]:
             try:
                 import notify_juwen
