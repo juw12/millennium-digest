@@ -145,6 +145,15 @@ def test_gate_run_settles_alerts_once_and_writes_state(tmp_path, monkeypatch):
     assert not (tmp_path / "gate.lock").exists()
 
 
+def test_a_proved_sub_lemma_is_not_mailed_one_by_one():
+    book = ledger()
+    book["lemmas"].append(dict(book["lemmas"][1], id="F1.2.1"))
+    sent, state = [], {}
+    lean_gate.alerts(state, [], {}, ["F1.2.1", "F1"], book, lambda key, subject, text: sent.append(key) or True)
+    assert sent == ["lemma:F1"]  # the daily report names F1.2.1 (daily_report: "+N yesterday")
+    assert state["alerted"] == ["lemma:F1"]
+
+
 # ---------------------------------------------------------------- verified strong
 def test_strong_counts_only_when_machine_checked():
     erdos = {"id": "e1", "dept": "erdos", "novelty": "extension"}

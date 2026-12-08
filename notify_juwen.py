@@ -62,6 +62,7 @@ def gmail_sign_in_needed(where):
         "sign in as juwpegatron@gmail.com, and close nothing else. If no window is open, double-click "
         "E:\\Projects\\MillenniumResearch\\automation\\gmail_compose.py or wait for the next 2-hourly check to open it.\n\n"
         "Until then, emails to experts wait as drafts; nothing is lost.",
+        min_hours=24,  # once a day while it stays signed out; it was twice a day until 2026-12-08
     )
 
 

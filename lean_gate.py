@@ -8,7 +8,9 @@ Every 30 minutes (task "Millennium Lean gate"):
    kernel_trust if one needs native_decide, else checked. Written to logs/lean_gate.json (the queue itself is
    never written here, so the pool and this gate cannot race).
 3. flagship.settle() marks flagship lemmas proved and adds the sub-lemmas workers proposed.
-4. An email goes to Juwen at once for every newly proved flagship lemma and every new Lean-checked strong result.
+4. An email goes to Juwen at once for a newly proved top-level flagship lemma (F1, G1) and for every new
+   Lean-checked strong result. A proved sub-lemma (G1.1.2, ...) is not mailed one by one: the 07:30 daily report
+   names every lemma proved the day before (Juwen, 2026-12-08: 28 such mails in 14 days, "dont spam").
 
     python lean_gate.py             check, judge, settle, alert
     python lean_gate.py --no-check  judge from the cache only (fast, no Lean run)
@@ -118,10 +120,13 @@ def judge(jobs, cache):
 
 
 def alerts(state, jobs, verdicts, newly_proved, ledger, send):
-    """Emails for newly proved lemmas and new Lean-checked strong results; each one once (state['alerted'])."""
+    """Emails for newly proved top-level lemmas and new Lean-checked strong results; each one once
+    (state['alerted']). A sub-lemma (a dot in its id) waits for the daily report, which lists it."""
     alerted = set(state.get("alerted", []))
     by_id = {lemma["id"]: lemma for lemma in (ledger or {}).get("lemmas", [])}
     for lemma_id in newly_proved:
+        if "." in lemma_id:
+            continue
         key = f"lemma:{lemma_id}"
         lemma = by_id.get(lemma_id, {})
         if key not in alerted and send(key, f"Flagship lemma {lemma_id} proved: {lemma.get('title', '')}",
