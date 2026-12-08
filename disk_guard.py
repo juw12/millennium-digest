@@ -687,7 +687,8 @@ def main(arguments):
                     f"Only {after:.1f} GB is free on the lab's drive after the automatic clean-up, so the lab "
                     f"starts no new jobs until at least {limits['stop_free_gb']:.0f} GB is free.\n\n"
                     "The clean-up already removed finished scratch folders, duplicate review copies, old logs and "
-                    "cold build caches. What is left is real data: please free space on the drive by hand.")
+                    "cold build caches. What is left is real data: please free space on the drive by hand.",
+                    min_hours=24)  # once a day while the drive stays full
             except Exception as error:
                 lines.append(f"notice not sent: {error!r}")
         print("\n".join(lines))

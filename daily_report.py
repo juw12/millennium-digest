@@ -9,7 +9,8 @@ token bars); the note and the history file hold the same text as Markdown.
 
 Goes to: the email relay (juwpegatron@gmail.com, notify_juwen.py), the Obsidian note
 notes/millennium-daily-report.md (rewritten daily, so Cairn finds it), and logs/daily_reports/<date>.md (history).
-Newly proved flagship lemmas and new Lean-checked results are emailed at once by lean_gate.py, not only here.
+A newly proved top-level flagship lemma and a new Lean-checked result are also emailed at once by lean_gate.py;
+proved sub-lemmas are told only here, in the headline of the flagship section.
 
     python daily_report.py             yesterday's report: write, save, email
     python daily_report.py --print     print it, send nothing
