@@ -1,6 +1,6 @@
 """Keeps the lab from filling its drive: removes what finished jobs leave behind.
 
-    python disk_guard.py             one pass (the scheduled task "Millennium disk guard" runs this every 15 min)
+    python disk_guard.py             one pass (the scheduled task "Millennium disk guard" runs this every 20 min)
     python disk_guard.py --force     a full pass now, even if the last one was a few minutes ago
     python disk_guard.py --dry-run   print what a full pass would remove; changes nothing
     python disk_guard.py --status    free space and the limits
@@ -28,6 +28,13 @@ is never followed (only the link is removed), and a file that is in use is left 
     than `capture_max_gb`. No worker reads that much back; it is a command that printed in a circle
     (2026-12-03: one worker's loop over a goal's ancestors never left "G1" and wrote 62 GB in 90 minutes, which
     filled the drive and paused the lab for three days). Each removal is written to logs/disk_guard_removed.log.
+
+A pass is bounded, because the lab outgrows any fixed amount of work (2026-12-09: 400,000 files and a busy
+drive made a pass run past the task's own 30-minute limit; the scheduler killed it and every later trigger was
+refused while it held the lock, so the task failed run after run). After `max_minutes` the pass starts nothing
+new and returns normally, after `hash_max_gb` it stops reading files to compare them, and it walks each scratch
+folder once instead of twice. What a pass did not reach is done by the next one: a stopped pass asks for the
+next pass after `resume_minutes` instead of `full_pass_minutes`.
 
 Under `stop_free_gb` the pool starts no new jobs (lab_pool.fill asks pool_may_start) and one e-mail is sent.
 Limits live in lab_departments.json under "disk_guard"; the defaults are below.
@@ -61,6 +68,9 @@ DEFAULTS = {
     "archive_mb": 20,
     "cache_cold_days": 3,
     "full_pass_minutes": 60,       # a full pass at most this often while there is enough room
+    "resume_minutes": 15,          # a pass that ran out of its budget asks for the next one this soon
+    "max_minutes": 12,             # a pass starts no new work after this (the trigger repeats every 20 minutes)
+    "hash_max_gb": 2,              # bytes one pass may read to compare files; the rest waits for the next pass
     "capture_max_gb": 1,           # a saved shell output of OpenCode above this size is a runaway print loop
 }
 SCRATCH_PREFIXES = (".scratch_", "_scratch_", "scratch_", "review_scratch", "review_panel_scratch")
@@ -77,6 +87,52 @@ MAX_DEPTH = 6
 # ------------------------------------------------------------------ helpers
 
 GB = 2 ** 30  # the unit Windows Explorer shows
+
+
+class Budget:
+    """What one pass may still spend: its minutes and the bytes it may read to compare two files.
+
+    The lab grows; a pass does not. Once either limit is gone the pass stops starting work and returns what it
+    did, and the next pass carries on (2026-12-09: an unbounded pass ran past the task's 30-minute limit)."""
+
+    def __init__(self, limits):
+        self.pass_deadline = time.monotonic() + limits["max_minutes"] * 60
+        self.deadline = self.pass_deadline
+        self.read_bytes = limits["hash_max_gb"] * GB
+        self.stopped = None  # "time" or "read": the first limit this pass ran out of
+
+    def phase(self, minutes):
+        """Lets the current step use at most `minutes`, so a slow first step cannot eat the whole pass and leave
+        the later steps (the copies in review_panel, the runaway shell outputs) undone for ever."""
+        self.deadline = min(self.pass_deadline, time.monotonic() + minutes * 60)
+
+    def rest(self):
+        """Back to the whole pass: the steps left are short."""
+        self.deadline = self.pass_deadline
+
+    def out_of_time(self):
+        if time.monotonic() < self.deadline:
+            return False
+        self.stopped = self.stopped or "time"
+        return True
+
+    def may_read(self, size):
+        """False when comparing this file is more reading than the pass has left."""
+        if size <= self.read_bytes:
+            return True
+        self.stopped = self.stopped or "read"
+        return False
+
+    def read(self, size):
+        self.read_bytes -= size
+
+
+def pass_due(state, limits, now=None):
+    """True when a full pass is due. A pass that ran out of its budget asks again after `resume_minutes` so the
+    work it left is picked up on the next trigger; a finished pass waits `full_pass_minutes`."""
+    now = now if now is not None else time.time()
+    gap = limits["resume_minutes"] if state.get("stopped") else limits["full_pass_minutes"]
+    return now - state.get("last_pass", 0) >= gap * 60
 
 
 def config():
@@ -194,20 +250,25 @@ def remove_link(path):
     return False
 
 
-def link_loops(root):
-    """Links below root that point at one of their own parent folders (or at themselves): walking one never ends."""
+def link_loops(root, budget=None):
+    """Links below root that point at one of their own parent folders (or at themselves): walking one never ends.
+    realpath is only asked for a folder that holds a link: it opens the folder, which is slow over the whole lab."""
     loops = []
     stack = [str(root)]
     while stack:
+        if budget and budget.out_of_time():
+            break
         current = stack.pop()
         try:
             entries = list(os.scandir(current))
         except OSError:
             continue
-        home = key_of(os.path.realpath(current)) + os.sep  # realpath on both sides: short 8.3 names, other links
+        home = None
         for entry in entries:
             try:
                 if is_link(entry):
+                    if home is None:
+                        home = key_of(os.path.realpath(current)) + os.sep  # short 8.3 names, other links
                     target = key_of(os.path.realpath(entry.path))
                     if home.startswith(target + os.sep) or key_of(os.path.join(home, entry.name)) == target:
                         loops.append(entry.path)
@@ -278,8 +339,9 @@ def scratch_units(root):
 class Tracked:
     """The tracked paths, plus "is this small file a copy of a tracked file?" (sizes first, hashes on demand)."""
 
-    def __init__(self, paths):
+    def __init__(self, paths, budget=None):
         self.paths = paths
+        self.budget = budget
         self._by_size = None
         self._digests = {}
 
@@ -287,6 +349,8 @@ class Tracked:
         return key_of(path) in self.paths
 
     def has_copy_of(self, path, size):
+        """True when the file is byte for byte a tracked file. False also when this pass may not read that much:
+        then the file is kept (archived) and the next pass compares it."""
         if self._by_size is None:
             self._by_size = {}
             for tracked in self.paths:
@@ -299,25 +363,33 @@ class Tracked:
         twins = self._by_size.get(size)
         if not twins:
             return False
+        if self.budget and not self.budget.may_read(size):
+            return False
         if size not in self._digests:
             found = set()
             for twin in twins:
                 try:
                     found.add(digest(twin))
+                    if self.budget:
+                        self.budget.read(size)
                 except OSError:
                     pass
             self._digests[size] = found
         try:
-            return digest(path) in self._digests[size]
+            answer = digest(path) in self._digests[size]
+            if self.budget:
+                self.budget.read(size)
+            return answer
         except OSError:
             return True  # unreadable: nothing to archive
 
 
-def clean_scratch(unit, tracked, archive_dir, limits, dry_run):
-    """Empties one finished scratch entry. Returns {"freed", "removed", "kept", "archived", "busy"}."""
+def clean_scratch(unit, tracked, archive_dir, limits, dry_run, walked=None):
+    """Empties one finished scratch entry. Returns {"freed", "removed", "kept", "archived", "busy"}.
+    `walked` = walk(unit) when the caller already walked it: the same folder is not listed twice."""
     report = {"freed": 0, "removed": 0, "kept": 0, "archived": 0, "busy": 0}
     if os.path.isdir(unit):
-        files, links, folders, _ = walk(unit)
+        files, links, folders, _ = walked if walked else walk(unit)
     else:
         info = os.stat(unit)
         files, links, folders = [(unit, info.st_size, info.st_mtime)], [], []
@@ -363,13 +435,14 @@ def clean_scratch(unit, tracked, archive_dir, limits, dry_run):
     return report
 
 
-def finished(path, grace_hours, now, running):
-    """(True/False, newest timestamp). For a link only the link's own times count: it is never followed."""
+def finished(path, grace_hours, now, running, walked=None):
+    """(True/False, newest timestamp). For a link only the link's own times count: it is never followed.
+    `walked` = walk(path) when the caller already walked it."""
     name = compact(os.path.basename(path))
     if running and any(job and job in name for job in running):
         return False, now
     if os.path.isdir(path) and not is_link_path(path):
-        newest = walk(path)[3]
+        newest = walked[3] if walked else walk(path)[3]
     else:
         try:
             info = os.lstat(path)
@@ -381,11 +454,13 @@ def finished(path, grace_hours, now, running):
 
 # ------------------------------------------------------------------ 2. copies inside review_panel
 
-def keeper_index(root, skip):
+def keeper_index(root, skip, budget=None):
     """{size: [paths]} of lab files that a review_panel copy may be a duplicate of."""
     index = {}
     stack = [str(root)]
     while stack:
+        if budget and budget.out_of_time():
+            break
         current = stack.pop()
         try:
             entries = list(os.scandir(current))
@@ -407,7 +482,7 @@ def keeper_index(root, skip):
     return index
 
 
-def dedupe_panel(root, tracked, scratch_paths, grace_hours, now, running, removed_log, dry_run):
+def dedupe_panel(root, tracked, scratch_paths, grace_hours, now, running, removed_log, dry_run, budget=None):
     report = {"freed": 0, "removed": 0, "busy": 0}
     panel_root = Path(root) / "review_panel"
     if not panel_root.is_dir():
@@ -415,10 +490,15 @@ def dedupe_panel(root, tracked, scratch_paths, grace_hours, now, running, remove
     index = None
     digests = {}
 
-    def cached(path):
+    def cached(path, size):
+        """The file's hash, or None when this pass may not read that much (the next pass compares it)."""
         if path not in digests:
+            if budget and not budget.may_read(size):
+                return None
             try:
                 digests[path] = digest(path)
+                if budget:
+                    budget.read(size)
             except OSError:
                 digests[path] = None
         return digests[path]
@@ -426,6 +506,8 @@ def dedupe_panel(root, tracked, scratch_paths, grace_hours, now, running, remove
     for job_dir in os.scandir(panel_root):
         if is_link(job_dir) or not job_dir.is_dir(follow_symlinks=False):
             continue
+        if budget and budget.out_of_time():
+            break
         done, _ = finished(job_dir.path, grace_hours, now, running)
         if not done:
             continue
@@ -433,12 +515,12 @@ def dedupe_panel(root, tracked, scratch_paths, grace_hours, now, running, remove
             if size < DEDUPE_FROM or path in tracked:
                 continue
             if index is None:  # built once, and only when a candidate exists
-                index = keeper_index(root, {key_of(panel_root)} | scratch_paths)
+                index = keeper_index(root, {key_of(panel_root)} | scratch_paths, budget)
             twins = index.get(size)
             if not twins:
                 continue
-            own = cached(path)
-            twin = next((other for other in twins if own and cached(other) == own and os.path.exists(other)), None)
+            own = cached(path, size)
+            twin = next((other for other in twins if own and cached(other, size) == own and os.path.exists(other)), None)
             if not twin:
                 continue
             if dry_run or remove_file(path):
@@ -453,7 +535,7 @@ def dedupe_panel(root, tracked, scratch_paths, grace_hours, now, running, remove
 
 # ------------------------------------------------------------------ 3. old worker logs, old archives
 
-def old_logs(log_dir, limits, now, dry_run):
+def old_logs(log_dir, limits, now, dry_run, budget=None):
     report = {"freed": 0, "removed": 0}
     try:
         import lab_useful
@@ -463,6 +545,8 @@ def old_logs(log_dir, limits, now, dry_run):
         return report  # cannot tell which logs belong to useful jobs: keep them all
     for pattern, days, protect in (("pool_*.log", limits["log_days"], True),
                                    ("scratch_archive/*.zip", limits["archive_days"], False)):
+        if budget and budget.out_of_time():
+            break
         for path in Path(log_dir).glob(pattern):
             try:
                 info = path.stat()
@@ -480,10 +564,12 @@ def old_logs(log_dir, limits, now, dry_run):
 
 # ------------------------------------------------------------------ 4. cold build caches (low space only)
 
-def cold_caches(root, tracked, limits, now, dry_run):
+def cold_caches(root, tracked, limits, now, dry_run, budget=None):
     report = {"freed": 0, "removed": 0, "busy": 0, "folders": []}
     stack = [(str(root), 0)]
     while stack:
+        if budget and budget.out_of_time():
+            break
         current, depth = stack.pop()
         try:
             entries = list(os.scandir(current))
@@ -522,21 +608,40 @@ def capture_dir():
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode" / "shell"
 
 
-def runaway_captures(folder, limits, dry_run):
+def runaway_captures(folder, limits, dry_run, budget=None):
+    """Saved shell outputs above the limit. One listing per project folder: listing the whole folder at once with
+    Path.glob cost 40,000 separate stats and made a pass crawl (2026-12-09)."""
     report = {"freed": 0, "removed": 0, "busy": 0, "files": []}
-    for path in Path(folder).glob("*/sh_*.out"):
+    limit = limits["capture_max_gb"] * GB
+    try:
+        projects = list(os.scandir(folder))
+    except OSError:
+        return report
+    for project in projects:
+        if budget and budget.out_of_time():
+            break
+        if not project.is_dir(follow_symlinks=False):
+            continue
         try:
-            size = path.stat().st_size
+            entries = list(os.scandir(project.path))
         except OSError:
             continue
-        if size <= limits["capture_max_gb"] * GB:
-            continue
-        if dry_run or remove_file(path):
-            report["freed"] += size
-            report["removed"] += 1
-            report["files"].append(str(path))
-        else:
-            report["busy"] += 1  # the command still runs: it goes at the first pass after it ended
+        for entry in entries:
+            if not (entry.name.startswith("sh_") and entry.name.endswith(".out")):
+                continue
+            try:
+                size = entry.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+            if size <= limit:
+                continue
+            path = entry.path
+            if dry_run or remove_file(path):
+                report["freed"] += size
+                report["removed"] += 1
+                report["files"].append(str(path))
+            else:
+                report["busy"] += 1  # the command still runs: it goes at the first pass after it ended
     return report
 
 
@@ -544,7 +649,9 @@ def runaway_captures(folder, limits, dry_run):
 
 def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say=print, captures=None):
     """Returns the summary dict; `say` gets one line per step. `captures` = OpenCode's shell output folder
-    (capture_dir()); without it step 6 is left out, so a pass over another lab folder never touches it."""
+    (capture_dir()); without it step 6 is left out, so a pass over another lab folder never touches it.
+    `limits["max_minutes"]` and `limits["hash_max_gb"]` bound the pass: whatever it does not reach is left for
+    the next pass, so the task never runs past its own limit (summary["stopped"] says which one ran out)."""
     root = Path(root)
     log_dir = Path(log_dir) if log_dir else HERE / "logs"
     limits = limits or config()
@@ -557,15 +664,20 @@ def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say
         say("git could not list the tracked files (busy or not a repository): nothing removed this pass")
         summary["skipped"] = "git"
         return summary
-    tracked = Tracked(tracked_paths)
+    budget = Budget(limits)
+    tracked = Tracked(tracked_paths, budget)
     running = running_job_names()
     lab_grace = limits["pressure_grace_hours" if pressure else "grace_hours"]
     dossier_grace = limits["pressure_dossier_grace_hours" if pressure else "dossier_grace_hours"]
 
     units = scratch_units(root)
     scratch = {"freed": 0, "removed": 0, "kept": 0, "archived": 0, "busy": 0, "folders": 0, "waiting": 0}
+    budget.phase(limits["max_minutes"] * 0.55)  # the scratch is the big step; the later steps keep their time
     for unit, dossier in units:
-        done, _ = finished(unit, dossier_grace if dossier else lab_grace, now, running)
+        if budget.out_of_time():
+            break
+        walked = walk(unit) if os.path.isdir(unit) and not is_link_path(unit) else None
+        done, _ = finished(unit, dossier_grace if dossier else lab_grace, now, running, walked)
         if not done:
             scratch["waiting"] += 1
             continue
@@ -576,7 +688,7 @@ def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say
             continue
         if not os.path.isdir(unit) and unit in tracked:
             continue
-        result = clean_scratch(unit, tracked, log_dir / "scratch_archive", limits, dry_run)
+        result = clean_scratch(unit, tracked, log_dir / "scratch_archive", limits, dry_run, walked)
         scratch["folders"] += 1
         for name in ("freed", "removed", "kept", "archived", "busy"):
             scratch[name] += result[name]
@@ -586,11 +698,13 @@ def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say
         f"{scratch['waiting']} entries still inside the waiting time")
 
     removed_log = []
+    budget.phase(limits["max_minutes"] * 0.3)
     panel = dedupe_panel(root, tracked, {key_of(unit) for unit, _ in units}, lab_grace, now, running, removed_log,
-                         dry_run)
+                         dry_run, budget)
     summary["steps"]["panel_copies"] = panel
     say(f"review_panel copies: {panel['removed']} files, {panel['freed'] / GB:.2f} GB")
-    loops = link_loops(root)
+    budget.phase(limits["max_minutes"] * 0.15)
+    loops = link_loops(root, budget)
     summary["steps"]["link_loops"] = {"found": len(loops), "removed": 0}
     for path in loops:
         if not dry_run and remove_link(path):
@@ -598,7 +712,9 @@ def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say
             removed_log.append(f"link that pointed at its own parent folder\t{path}")
     if loops:
         say(f"links that pointed at their own parent folder: {len(loops)} ({', '.join(loops[:3])})")
-    runaway = runaway_captures(captures, limits, dry_run) if captures else {"freed": 0, "removed": 0, "busy": 0}
+    budget.rest()
+    runaway = (runaway_captures(captures, limits, dry_run, budget) if captures
+               else {"freed": 0, "removed": 0, "busy": 0})
     if runaway["removed"] or runaway["busy"]:
         summary["steps"]["shell_outputs"] = runaway
         say(f"runaway shell outputs: {runaway['removed']} files, {runaway['freed'] / GB:.2f} GB, "
@@ -612,16 +728,19 @@ def full_pass(root=ROOT, log_dir=None, limits=None, dry_run=False, now=None, say
             stamp = f"{dt.datetime.now():%Y-%m-%d %H:%M}"
             handle.writelines(f"{stamp}\t{line}\n" for line in removed_log)
 
-    logs = old_logs(log_dir, limits, now, dry_run)
+    logs = old_logs(log_dir, limits, now, dry_run, budget)
     summary["steps"]["logs"] = logs
     say(f"old worker logs and archives: {logs['removed']} files, {logs['freed'] / GB:.2f} GB")
 
     freed = scratch["freed"] + panel["freed"] + logs["freed"] + runaway["freed"]
     if pressure and before + freed / GB < limits["low_free_gb"]:
-        caches = cold_caches(root, tracked, limits, now, dry_run)
+        caches = cold_caches(root, tracked, limits, now, dry_run, budget)
         summary["steps"]["caches"] = caches
         freed += caches["freed"]
         say(f"cold build caches: {len(caches['folders'])} folders, {caches['freed'] / GB:.2f} GB")
+    if budget.stopped:
+        summary["stopped"] = budget.stopped
+        say(f"the pass stopped early ({budget.stopped}): the rest is left for the next pass")
     summary["freed"] = freed
     summary["free_after_gb"] = round(before + freed / GB if dry_run else free_gb(root), 2)
     return summary
@@ -658,7 +777,7 @@ def main(arguments):
         state = json.loads(state_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
-    due = time.time() - state.get("last_pass", 0) >= limits["full_pass_minutes"] * 60
+    due = pass_due(state, limits)
     if not ("--force" in arguments or due or free < limits["low_free_gb"]):
         return
     lock = log_dir / "disk_guard.lock"
@@ -672,7 +791,8 @@ def main(arguments):
     try:
         summary = full_pass(root, log_dir, limits, say=lines.append, captures=captures)
         state.update({"last_pass": time.time(), "free_gb": summary.get("free_after_gb"),
-                      "freed_gb": round(summary["freed"] / GB, 2), "pressure": summary["pressure"]})
+                      "freed_gb": round(summary["freed"] / GB, 2), "pressure": summary["pressure"],
+                      "stopped": summary.get("stopped")})
         state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
         after = summary.get("free_after_gb", free)
         with open(log_dir / "disk_guard.log", "a", encoding="utf-8") as handle:

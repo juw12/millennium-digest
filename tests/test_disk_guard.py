@@ -78,6 +78,7 @@ def main():
         lab, outside = build(base)
         logs = base / "logs"
         disk_guard.running_job_names = lambda: set()
+        original_tracked = disk_guard.tracked_files
         now = time.time()
 
         dry = disk_guard.full_pass(lab, logs, LIMITS, dry_run=True, now=now + 7 * HOUR, say=lambda line: None)
@@ -176,6 +177,49 @@ def main():
         blind = disk_guard.full_pass(lab, logs, LIMITS, now=now + 30 * 24 * HOUR, say=lambda line: None)
         check("when git cannot answer nothing is removed", blind.get("skipped") == "git"
               and (lab / ".scratch_x" / "left.bin").exists())
+
+        # A pass is bounded: the lab outgrows any fixed amount of work (2026-12-09: a pass ran past the task's own
+        # 30-minute limit, the scheduler killed it, and every later trigger was refused while it held the lock).
+        disk_guard.tracked_files = original_tracked
+        write(lab / ".scratch_time" / "old.bin", os.urandom(100_000))
+        said_stop = []
+        stopped = disk_guard.full_pass(lab, logs, dict(LIMITS, max_minutes=0), now=now + 40 * 24 * HOUR,
+                                       say=said_stop.append)
+        check("a pass with no time left removes nothing",
+              stopped.get("stopped") == "time" and (lab / ".scratch_time" / "old.bin").exists())
+        check("and it says the next pass carries on", any("stopped early (time)" in line for line in said_stop),
+              said_stop)
+        check("the next pass does what this one left",
+              disk_guard.full_pass(lab, logs, LIMITS, now=now + 40 * 24 * HOUR, say=lambda line: None)["freed"] > 0
+              and not (lab / ".scratch_time" / "old.bin").exists())
+
+        # a pass that may not read a file cannot prove it is a copy: the copy stays and the next pass compares it
+        write(lab / "prize_work" / "d1" / "twin.bin", os.urandom(200_000))
+        copy = write(lab / "review_panel" / "p2" / "copy" / "twin.bin",
+                     (lab / "prize_work" / "d1" / "twin.bin").read_bytes())
+        read_stop = disk_guard.full_pass(lab, logs, dict(LIMITS, hash_max_gb=0), now=now + 41 * 24 * HOUR,
+                                         say=lambda line: None)
+        check("a pass that may read nothing keeps the unproved copy",
+              copy.exists() and read_stop.get("stopped") == "read")
+        later = disk_guard.full_pass(lab, logs, LIMITS, now=now + 42 * 24 * HOUR, say=lambda line: None)
+        check("the next pass reads it and removes the copy", not copy.exists()
+              and later["steps"]["panel_copies"]["removed"] >= 1)
+
+        budget = disk_guard.Budget(dict(LIMITS, max_minutes=5, hash_max_gb=1))
+        check("a fresh pass may read", budget.may_read(1024) and budget.stopped is None)
+        budget.read(int(0.75 * disk_guard.GB))
+        check("a pass that has read most of its share refuses a big file",
+              not budget.may_read(int(0.5 * disk_guard.GB)) and budget.stopped == "read")
+        share = disk_guard.Budget(dict(LIMITS, max_minutes=10))
+        share.phase(0)
+        check("a first step that is out of its share does not end the pass",
+              share.out_of_time() and share.stopped == "time")
+        share.rest()
+        check("the steps after it get the rest of the pass", not share.out_of_time())
+        check("a finished pass waits the full hour",
+              not disk_guard.pass_due({"last_pass": now - 20 * 60}, LIMITS, now))
+        check("a stopped pass asks again after the short wait",
+              disk_guard.pass_due({"last_pass": now - 20 * 60, "stopped": "time"}, LIMITS, now))
     print("\n" + ("ALL CHECKS PASSED" if not FAILURES else f"{len(FAILURES)} FAILED: {FAILURES}"))
     return 1 if FAILURES else 0
 
