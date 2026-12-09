@@ -18,7 +18,7 @@
 #endif
 
 [Setup]
-AppId={{E81247BA-698B-569E-A6DE-E1E1C366EEFB}
+AppId={{F19AD5BC-40C6-58BA-BC16-ABAE1908AF10}
 AppName=MillenniumDigest
 AppVersion={#AppVersion}
 AppVerName=MillenniumDigest {#AppVersion}
