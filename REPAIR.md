@@ -30,7 +30,36 @@ runs in a row. Juwen asked for this on 2026-12-07: repair it without asking him.
 | `pool.log`: "drive nearly full: no new jobs" for hours | One huge file. On 2026-12-04 it was a 62 GB saved command output of an OpenCode worker (`<OpenCode data folder>\shell\<id>\sh_*.out`) | `disk_guard.py` now removes such a file above `capture_max_gb`. For a new kind of file: find the largest files on the drive, remove the regenerable one, teach `disk_guard.py` the rule with a test, then start the task "Millennium lab pool" |
 | `pool.log`: "pool error: ... No space left on device" | The same full drive | As above |
 | "Millennium backup" fails at the upload | The bundle grew past what one upload through the office proxy survives (1.5 GB on 2026-12-07) | The script now uploads in 400 MB parts, tries each call again and runs daily until a backup is a week old or younger. Its log is next to the script named in the task's action |
-| "Millennium squares search" exit 3, "Millennium squares export gate" exit 4 or 5 | The board changes every night, so the gates never see the board they froze | Rule 3: a card for the Packing Shop with the journal evidence. Do not re-baseline |
+| "Millennium squares search" exit 3, "Millennium squares export gate" exit 4 or 5 | The board changes every night, so the gates never see the board they froze | Rule 3: a card for the Packing Shop with the journal evidence. Do not re-baseline. See "The exact-6 quote gate" below for the two kinds of failure and the card id to reuse |
 | "Millennium disk guard" fails run after run: result 2147946720 (`0x800710E0`, a trigger refused because a pass is still running) or 2147943691 (`0x8007050B`, a pass killed at its 30-minute limit), and `logs/disk_guard.lock` names a process that is gone | The lab outgrew the pass: 400,000 files, 40,000 saved shell outputs, 173,000 files in prize_work, 144,000 in review_panel, 13 workers on the same drive, and no bound on the work (2026-12-09) | A pass now stops starting work after `max_minutes` (12) and stops comparing files after `hash_max_gb` (2 GB) and returns normally; it walks each scratch folder once, asks for the next pass after `resume_minutes` (15) instead of an hour, and lists each OpenCode shell folder once instead of running 40,000 separate stats. The lock of a killed pass only holds a dead PID, so the next run goes ahead. The task's MultipleInstancesPolicy is Queue (it was IgnoreNew), so a trigger that arrives during a pass waits for it instead of being refused: `0x800710E0` can no longer be recorded, and every pass writes "took N min" to `logs/disk_guard.log` |
 
 Add a row when you meet a new cause.
+
+## The exact-6 quote gate (the squares nightly)
+
+`nightly.py` exits 3 when the exact-6 identity gate fails: the gate returns 1 (a stale exact-set quote) or 3 (no
+baseline), and the nightly turns either into its own exit code 3. That is why the task's Last Result is 3 - it is
+this gate, never a crash - and why the line it writes says "exit 1": that is the gate's return code, not the
+task's. The line is the last one in `search_log.txt` next to the run that failed.
+
+Reproduce it from `prize_work/squares-in-squares`:
+
+    python refs/quote_gate_261124_40.py --gate     # exits 0 when the department's quotes are true
+
+Its output has two kinds of failure and they need different work:
+
+- `STALE <set>: quoted=.. live=.. frozen=.. @ <file>:<line>` - a number written in a FINDINGS.md or INDEX.md
+  sentence is no longer the set's count. The sentence is what is wrong; the gate is right.
+- `G-A: freeze stale -> <set>: live N != frozen M` - the set itself moved after the freeze. The desk re-freezes
+  only with the `board_journal.jsonl` night that moved the count written next to the new baseline. A bare
+  `--baseline` hides a real change, and `--quotegate-lenient` hides every change; neither is a repair.
+
+Met once on 2026-12-14: 6 stale prose quotes (5 in `FINDINGS.md`, 1 in `prize_work/INDEX.md`) plus
+`rule2_tolerance_band 103 -> 104` and `published_behind 42 -> 39` drifted after the freeze. The card that carries
+the evidence is `squares-repair-261214-exact6-quote-gate-stale-prose-and-drift`; `add_cards` skips an id it
+already holds, so a second visit adds nothing - check `lab_ideas.get(<id>)` before concluding the desk ignored it,
+and if it is claimed, `claimed_by` names the job doing the work.
+
+Verifier before you report: the gate exits 0, then `python nightly.py --minutes 1 --only 5` exits 0 with
+`quotegate40 pass` in the summary line it appends to `search_log.txt`.
+
