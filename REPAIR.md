@@ -63,3 +63,10 @@ and if it is claimed, `claimed_by` names the job doing the work.
 Verifier before you report: the gate exits 0, then `python nightly.py --minutes 1 --only 5` exits 0 with
 `quotegate40 pass` in the summary line it appends to `search_log.txt`.
 
+What the repair looked like when it worked (2026-12-15): the desk made each sentence say which window it counts -
+`WINDOW_OK rule2_tolerance_band: quoted=94 == window ledger_24nov (live 104)` - so a quote that is true of an
+older board passes while a NEW stale quote still fails (`GATE PASS: no NEW stale quote (G-A holds; 0 known stale
+quote(s) accepted in baseline)`), and nothing was re-frozen: `published_behind` ended 39 live = 39 frozen. The card
+closed `won` on verdict `worked` at 21:42, and the 23:00 nightly ended with Task Scheduler result 0. A repair that
+shows `known stale quote(s) accepted in baseline` instead has re-frozen the problem rather than fixed it.
+
