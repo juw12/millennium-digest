@@ -58,7 +58,9 @@ Met once on 2026-12-14: 6 stale prose quotes (5 in `FINDINGS.md`, 1 in `prize_wo
 `rule2_tolerance_band 103 -> 104` and `published_behind 42 -> 39` drifted after the freeze. The card that carries
 the evidence is `squares-repair-261214-exact6-quote-gate-stale-prose-and-drift`; `add_cards` skips an id it
 already holds, so a second visit adds nothing - check `lab_ideas.get(<id>)` before concluding the desk ignored it,
-and if it is claimed, `claimed_by` names the job doing the work.
+and if it is claimed, `claimed_by` names the job doing the work. That id is `won` once a repair has worked: a
+failure that comes back needs a NEW id (for example `squares-repair-<date>-<what moved>`), because the old id is
+skipped in every state and would raise nothing.
 
 Verifier before you report: the gate exits 0, then `python nightly.py --minutes 1 --only 5` exits 0 with
 `quotegate40 pass` in the summary line it appends to `search_log.txt`.
