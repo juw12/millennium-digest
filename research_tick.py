@@ -76,6 +76,7 @@ def tick(today=None, dry_run=False, steps=None):
     }
     done, errors, out = [], {}, {"queued": [], "bridged": []}
     would = "would " if dry_run else ""
+    give = "give" if dry_run else "gave"
     for name in ("plan", "hand", "state"):
         try:
             made = steps[name]() or []
@@ -91,7 +92,7 @@ def tick(today=None, dry_run=False, steps=None):
             log(f"{would}plan: {would}queued {', '.join(made) if made else 'nothing (every department busy)'}")
         elif name == "hand":
             out["bridged"] = list(made)
-            log(f"{would}hand: {would}give the agent {', '.join(made) if made else 'nothing (nothing due)'}")
+            log(f"{would}hand: {give} the agent {', '.join(made) if made else 'nothing (nothing due)'}")
         else:
             log(f"{would}state: {would}give the lab page today's plan" if dry_run
                 else "state: the lab page has today's plan")
