@@ -339,8 +339,12 @@ def ensure_jobs(today=None, dry_run=False):
     today = today or dt.date.today()
     config = _read(DEPARTMENTS, {}) or {}
     queue = _read(QUEUE)
-    if not queue or not config:
+    if not config:
         return []
+    if not queue:  # no queue file: start an empty one and let the departments fill it
+        # (2026-12-17: the research folder lost research_queue.json and every department was reported busy
+        # for days, because a missing file was read as "no room". An empty plan is not a full lab.)
+        queue = {"jobs": []}
     jobs = queue.setdefault("jobs", [])
     if not dry_run:
         try:
@@ -383,7 +387,10 @@ def ensure_jobs(today=None, dry_run=False):
             if is_internal(job, cards):
                 internal_open += 1
     if created and not dry_run:
-        fresh = _read(QUEUE) or queue  # add to the file as it is now: another script may have written meanwhile
+        # add to the file as it is now: another script may have written meanwhile. A queue this run has just
+        # started is read as empty, or the jobs planned above would look like jobs already in the file and
+        # would be dropped from `created` while still being written.
+        fresh = (_read(QUEUE) if QUEUE.exists() else None) or {"jobs": []}
         known = {job.get("id") for job in fresh.setdefault("jobs", [])}
         created = [job for job in created if job["id"] not in known]
         fresh["jobs"].extend(created)
