@@ -137,6 +137,23 @@ def test_missing_queue_starts_one():
                 setattr(slot_balance, name, value)
 
 
+def test_dry_run_says_so():
+    """A dry run in the log must not read like a real night: the next repair relies on that log."""
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp)
+        was = in_temp_logs(folder)
+        try:
+            out = research_tick.tick(dry_run=True, steps={"plan": lambda: ["lab_erdos_261217_1"],
+                                                          "hand": lambda: [], "state": lambda: []})
+            log = (folder / "research_tick.log").read_text(encoding="utf-8")
+            check("a dry run writes no result file", not (folder / "research_tick.json").exists(), log)
+            check("the log says the night was not run", "would plan: would queue" in log, log)
+            check("a dry run still reports what it found", out["queued"] == ["lab_erdos_261217_1"], str(out))
+        finally:
+            for name, value in was.items():
+                setattr(research_tick, name, value)
+
+
 def test_install_script():
     """The task the repair registers: daily at 02:00, this script, pythonw, on battery, never two at once."""
     script = research_tick.task_script(r"C:\Python313\pythonw.exe", script=r"E:\lab\automation\research_tick.py")

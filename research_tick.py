@@ -75,6 +75,7 @@ def tick(today=None, dry_run=False, steps=None):
         "state": lambda: lab.write_state(today) and [],
     }
     done, errors, out = [], {}, {"queued": [], "bridged": []}
+    would = "would " if dry_run else ""
     for name in ("plan", "hand", "state"):
         try:
             made = steps[name]() or []
@@ -87,12 +88,13 @@ def tick(today=None, dry_run=False, steps=None):
         done.append(name)
         if name == "plan":
             out["queued"] = list(made)
-            log(f"plan: queued {', '.join(made) if made else 'nothing (every department busy)'}")
+            log(f"{would}plan: {would}queued {', '.join(made) if made else 'nothing (every department busy)'}")
         elif name == "hand":
             out["bridged"] = list(made)
-            log(f"hand: gave the agent {', '.join(made) if made else 'nothing (nothing due)'}")
+            log(f"{would}hand: {would}give the agent {', '.join(made) if made else 'nothing (nothing due)'}")
         else:
-            log("state: the lab page has today's plan")
+            log(f"{would}state: {would}give the lab page today's plan" if dry_run
+                else "state: the lab page has today's plan")
     out.update({"ok": done, "errors": errors, "dry_run": dry_run,
                 "at": dt.datetime.now().isoformat(timespec="seconds")})
     if not dry_run:
