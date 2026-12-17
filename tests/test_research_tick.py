@@ -154,6 +154,33 @@ def test_dry_run_says_so():
                 setattr(research_tick, name, value)
 
 
+def test_status():
+    """`status` is what the next repair reads first: it must say out loud when the lab cannot run."""
+    tick = {"name": research_tick.TASK_NAME, "state": "Ready", "result": 0,
+            "last_run": "2026-12-17T09:25:25", "next_run": "2026-12-18T02:00:00"}
+    jobs = [{"id": "a", "status": "needs_ai"}, {"id": "b", "status": "running"}, {"id": "c", "status": "done"}]
+    last = {"at": "2026-12-17T09:25:25", "ok": ["plan", "hand", "state"], "errors": {}, "queued": ["a", "b"]}
+    text = "\n".join(research_tick.status(tasks=[tick], jobs=jobs, last=last, protocol=True))
+    check("a passing task is called fine", "fine" in text and "FAILED" not in text, text)
+    check("the next run is shown", "2026-12-18T02:00:00" in text, text)
+    check("the queue counts the open jobs only", "2 open of 3 jobs" in text, text)
+    check("the last tick is shown", "3 steps ok" in text and "2 queued" in text, text)
+
+    failed = dict(tick, result=1)
+    text = "\n".join(research_tick.status(tasks=[failed], jobs=jobs, last=last, protocol=True))
+    check("a failed run is called failed", "FAILED (result 1" in text, text)
+    check("the log to read is named", "research_tick.log" in text, text)
+
+    text = "\n".join(research_tick.status(tasks=[], jobs=jobs, last={}, protocol=False))
+    check("a missing task says how to make it", "not registered" in text and "install" in text, text)
+    check("a missing protocol is called out", "MISSING" in text, text)
+    check("no result file is said plainly", "has not run in this folder" in text, text)
+    check("queued jobs with no worker are called out", "wait for a worker" in text, text)
+
+    quiet = "\n".join(research_tick.status(tasks=[tick], jobs=[], last=last, protocol=True))
+    check("an empty queue says nothing waits", "nothing is queued" in quiet, quiet)
+
+
 def test_install_script():
     """The task the repair registers: daily at 02:00, this script, pythonw, on battery, never two at once."""
     script = research_tick.task_script(r"C:\Python313\pythonw.exe", script=r"E:\lab\automation\research_tick.py")
@@ -169,6 +196,7 @@ if __name__ == "__main__":
     test_tick()
     test_one_broken_step()
     test_missing_queue_starts_one()
+    test_status()
     test_install_script()
     print(f"\n{len(FAILURES)} failed" if FAILURES else "\nall checks passed")
     sys.exit(1 if FAILURES else 0)
