@@ -254,6 +254,30 @@ def last_run_summary():
     return "OK", pretty_datetime(stamp + ":00"), "good"
 
 
+TICK_RESULT = HERE / "logs" / "research_tick.json"
+
+
+def last_tick_summary():
+    """The nightly tick's own result (research_tick.py writes logs/research_tick.json), or None if it never ran here.
+
+    The tick is what plans a day for the lab, so its last night belongs next to the weekly run: five quiet
+    nights (2026-12-11 to 12-15) passed unnoticed because nothing on this page said the tick had failed.
+    """
+    result = read_json(TICK_RESULT)
+    if not isinstance(result, dict):
+        return None
+    try:
+        when = dt.datetime.fromisoformat(str(result.get("at"))[:19])
+    except (TypeError, ValueError):
+        return None
+    stamp = when.strftime("%a %d %b, %H:%M").replace(" 0", " ")
+    errors = result.get("errors") or {}
+    queued = len(result.get("queued") or [])
+    if errors:
+        return "Check log", f"Nightly tick {stamp}: {', '.join(errors)} failed", "bad"
+    return "OK", f"Nightly tick {stamp}: {queued} jobs queued", "good"
+
+
 def murmuration_chart():
     summary = read_json(ROOT / "bsd_project" / "theory" / "theory_summary.json")
     curves = read_json(ROOT / "bsd_project" / "theory" / "ec_parity_curves.json")
@@ -423,6 +447,9 @@ def build():
          budget_tone, budget_pct),
         ("Last weekly run", run_value, run_note, run_tone, None),
     ]
+    tick = last_tick_summary()
+    if tick:  # the night that plans the lab's day, next to the weekly job that runs once a week
+        kpis.append(("Last nightly tick", tick[0], tick[1], tick[2], None))
     kpi_html = ""
     for label, value, note, tone, meter in kpis:
         meter_html = (

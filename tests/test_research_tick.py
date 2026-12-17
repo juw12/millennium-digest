@@ -181,6 +181,34 @@ def test_status():
     check("an empty queue says nothing waits", "nothing is queued" in quiet, quiet)
 
 
+def test_dashboard_shows_the_tick():
+    """The dashboard's "Last nightly tick" tile is how a failed night becomes visible without reading a log."""
+    import dashboard
+
+    was = dashboard.TICK_RESULT
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp)
+        good, bad, missing = folder / "good.json", folder / "bad.json", folder / "none.json"
+        good.write_text(json.dumps({"at": "2026-12-17T09:25:40", "ok": ["plan", "hand", "state"],
+                                    "errors": {}, "queued": ["a", "b"]}), encoding="utf-8")
+        bad.write_text(json.dumps({"at": "2026-12-15T02:00:07", "ok": ["hand", "state"],
+                                   "errors": {"plan": "OSError: [Errno 28] No space left on device"},
+                                   "queued": []}), encoding="utf-8")
+        try:
+            dashboard.TICK_RESULT = good
+            value, note, tone = dashboard.last_tick_summary()
+            check("a good night reads OK on the dashboard", value == "OK" and tone == "good", f"{value}/{tone}/{note}")
+            check("the dashboard says what the night queued", "2 jobs queued" in note, note)
+            dashboard.TICK_RESULT = bad
+            value, note, tone = dashboard.last_tick_summary()
+            check("a failed night says check the log", value == "Check log" and tone == "bad", f"{value}/{tone}")
+            check("the dashboard names the step that failed", "plan failed" in note, note)
+            dashboard.TICK_RESULT = missing
+            check("no result file means no tile, not a false OK", dashboard.last_tick_summary() is None)
+        finally:
+            dashboard.TICK_RESULT = was
+
+
 def test_install_script():
     """The task the repair registers: daily at 02:00, this script, pythonw, on battery, never two at once."""
     script = research_tick.task_script(r"C:\Python313\pythonw.exe", script=r"E:\lab\automation\research_tick.py")
@@ -197,6 +225,7 @@ if __name__ == "__main__":
     test_one_broken_step()
     test_missing_queue_starts_one()
     test_status()
+    test_dashboard_shows_the_tick()
     test_install_script()
     print(f"\n{len(FAILURES)} failed" if FAILURES else "\nall checks passed")
     sys.exit(1 if FAILURES else 0)
