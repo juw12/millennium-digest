@@ -304,6 +304,7 @@ def window_with(answer, rows=(), window=77, chrome=("chrome.exe",), stays_open=0
 
 def window_checks(folder):
     gmail_list_check.LOG = Path(folder) / "gmail_inbox.log"
+    gmail_list_check.RETRY_PAUSE_S = 0
     seen = window_with("ROWS", [OLD_ROW])
     answer = gmail_list_check.read_search("from:ada@example.org newer_than:180d")
     url = seen["opened"][0][-1] if seen["opened"] else ""
@@ -319,7 +320,16 @@ def window_checks(folder):
     check("window: a signed-out Gmail is an error and the window is closed",
           answer == (None, "the pinned Gmail app is signed out") and len(seen["closed"]) == 1, str(answer))
     seen = window_with("NOT_READY: Gmail")
-    check("window: Gmail that did not load is an error", gmail_list_check.read_search("x") == (None, "NOT_READY: Gmail") and len(seen["closed"]) == 1)
+    check("window: Gmail that did not load is tried in fresh windows and then is an error",
+          gmail_list_check.read_search("x") == (None, "NOT_READY: Gmail")
+          and len(seen["closed"]) == gmail_list_check.SEARCH_TRIES, str(seen))
+    seen = window_with("NOT_READY: Gmail")
+    answers = [("NOT_READY: Search results - lab@example.org - Gmail (the page is not readable yet)", []),
+               ("ROWS", [OLD_ROW])]
+    gmail_list_check._read_window = lambda hwnd: answers.pop(0)
+    check("window: a half-loaded window is replaced by a fresh one and the rows come back",
+          gmail_list_check.read_search("x") == ([OLD_ROW], "") and len(seen["opened"]) == 2 and len(seen["closed"]) == 2,
+          str(seen))
     seen = window_with("NOT_SEARCH: mail.google.com/mail/?view=cm")
     answer = gmail_list_check.read_search("x")
     check("window: a window that is not a search page is not ours and is left alone",
@@ -498,7 +508,23 @@ def main():
     real_notify = gmail_list_check.notify
     real_read_reply = gmail_list_check.read_reply
     with tempfile.TemporaryDirectory() as folder:
+        real_command = gmail_app.chrome_command
         window_checks(folder)
+        gmail_app.chrome_command = real_command
+        real_pinned, real_candidates = gmail_app._pinned_shortcut, gmail_app.CHROME_CANDIDATES
+        exe = Path(folder) / "chrome.exe"
+        exe.write_bytes(b"")
+        try:
+            gmail_app.CHROME_CANDIDATES = [exe]
+            gmail_app._pinned_shortcut = lambda: (exe, ["--profile-directory=Default"])
+            pinned = gmail_app.chrome_command()
+            gmail_app._pinned_shortcut = lambda: (None, [])
+            plain = gmail_app.chrome_command()
+        finally:
+            gmail_app._pinned_shortcut, gmail_app.CHROME_CANDIDATES = real_pinned, real_candidates
+        check("window: the Chrome it opens keeps its page tree readable to UI Automation",
+              pinned == [str(exe), "--profile-directory=Default", "--force-renderer-accessibility"]
+              and plain == [str(exe), "--force-renderer-accessibility"], str((pinned, plain)))
         reply_window_checks()
         keeper_checks(folder)
         sent = inbox_checks(folder)

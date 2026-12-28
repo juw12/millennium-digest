@@ -80,13 +80,20 @@ def _pinned_shortcut():
     return target, profile
 
 
+# Chrome lends its page tree to UI Automation only after it notices a reader is asking, and on a busy PC a
+# fresh Gmail window often never showed it inside a read's wait (2026-12-28: "the page is not readable yet").
+# With this flag every Gmail window the lab opens is readable from the first second.
+ACCESSIBILITY_FLAG = "--force-renderer-accessibility"
+
+
 def chrome_command():
+    """The pinned Gmail shortcut's Chrome (plus its profile args) with its page tree kept readable."""
     target, profile = _pinned_shortcut()
     if target and target.exists():
-        return [str(target)] + profile
+        return [str(target)] + profile + [ACCESSIBILITY_FLAG]
     for candidate in CHROME_CANDIDATES:
         if candidate.exists():
-            return [str(candidate)]
+            return [str(candidate), ACCESSIBILITY_FLAG]
     return None
 
 

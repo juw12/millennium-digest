@@ -55,6 +55,8 @@ CLOSE_WAIT_S = 5
 NUDGE_EVERY_S = 2.0
 ADDRESSES_PER_SEARCH = 12
 READ_TRIES = 3  # checks that try to open a new reply before it stays "first words only"
+SEARCH_TRIES = 3  # windows per search: one slow or half-loaded Gmail window must not fail the check
+RETRY_PAUSE_S = 2
 ROW_WORDS = 60  # this much of a row's first words finds the row again
 NOTICE_TEXT = 4000  # characters of a reply in the notice e-mail
 WATCHED_STATES = {"drafted", "sent", "replied"}
@@ -389,20 +391,33 @@ def _read_and_close(hwnd, read):
             log(f"list check: the Gmail window {hwnd} did not close ({answer})")
 
 
+def _worth_retrying(note):
+    """A window that was slow to open or half-loaded can come back readable in a fresh window; a signed-out
+    Gmail or another part's window cannot."""
+    return note.startswith("NOT_READY") or note == "no Gmail window opened"
+
+
 def read_search(query):
     """(rows, note) for one Gmail search in the pinned Gmail app. rows is a list of row texts, empty when
-    nothing matched, and None when Gmail could not be read (the note says why)."""
-    hwnd, note = _open_search(query)
-    if hwnd is None:
-        return None, note
-    answer, rows = _read_and_close(hwnd, _read_window)
-    if answer == "ROWS":
-        return rows, ""
-    if answer == "EMPTY":
-        return [], ""
-    if answer == "SIGNED_OUT":
-        return None, "the pinned Gmail app is signed out"
-    return None, answer
+    nothing matched, and None when Gmail could not be read (the note says why). A window that did not open
+    or read in time is closed and replaced by a fresh one, SEARCH_TRIES times."""
+    note = ""
+    for attempt in range(1, SEARCH_TRIES + 1):
+        hwnd, note = _open_search(query)
+        if hwnd is not None:
+            answer, rows = _read_and_close(hwnd, _read_window)
+            if answer == "ROWS":
+                return rows, ""
+            if answer == "EMPTY":
+                return [], ""
+            if answer == "SIGNED_OUT":
+                return None, "the pinned Gmail app is signed out"
+            note = answer
+        if not _worth_retrying(note) or attempt == SEARCH_TRIES:
+            return None, note
+        log(f"list check: the search window was not ready ({note[:120]}), try {attempt + 1} of {SEARCH_TRIES}")
+        time.sleep(RETRY_PAUSE_S)
+    return None, note
 
 
 # ---------------------------------------------------------------- reading one reply
