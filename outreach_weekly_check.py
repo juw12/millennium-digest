@@ -81,9 +81,30 @@ def panel_verdict_lines(days=7):
     return out
 
 
+def _panel_verdicts():
+    """Latest Review Panel verdict per lab job, read from review_panel/*.md tables (file mtime order)."""
+    verdicts = {}
+    for md in sorted((outreach.ROOT / "review_panel").glob("*.md"), key=lambda p: p.stat().st_mtime):
+        try:
+            text = md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            job = re.search(r"`(lab_[a-z]+_\d{6}_\d+)`", line)
+            verdict = re.search(r"\*\*(pass|fix|fail)\*\*", line, re.IGNORECASE)
+            if job and verdict and not line.lower().startswith("| result |"):
+                verdicts[job.group(1)] = verdict.group(1).lower()
+    return verdicts
+
+
 def candidate_lines():
-    """Finished lab results of the last 7 days whose referee/panel word is pass, and no outreach spec yet."""
+    """Finished lab results of the last 7 days that passed the Review Panel, and no outreach spec yet.
+
+    Outreach may mention only results with a Review Panel verdict `pass` (AI_JOB_PROTOCOL.md), so a Referee
+    pass alone is not a candidate.
+    """
     cutoff = (TODAY - dt.timedelta(days=7)).isoformat()
+    panel_verdicts = _panel_verdicts()
     specs_text = ""
     for path in outreach.QUEUE_DIR.glob("*.json"):
         if path.name.endswith("EVIDENCE.json"):
@@ -122,7 +143,14 @@ def candidate_lines():
             verdicts += [f"panel {k}: pass" for k, v in pv.items() if outreach._passed(v)]
         elif outreach._passed(pv):
             verdicts.append("panel pass")
+        panel = panel_verdicts.get(job["id"])
+        if panel == "pass" and "panel pass" not in verdicts:
+            verdicts.append("panel pass")
         if not verdicts:
+            continue
+        if panel != "pass":
+            lines.append(f"- {job['id']}: {', '.join(verdicts)}, panel verdict {panel or 'none yet'}"
+                         " - not sendable (outreach needs a Review Panel pass)")
             continue
         if source.get("novelty") == "internal" or "internal" in str(source.get("claimed_novelty", "")).lower():
             lines.append(f"- {job['id']}: {', '.join(verdicts)} but class internal (a confirmation: does not clear the 'new checked result' bar)")

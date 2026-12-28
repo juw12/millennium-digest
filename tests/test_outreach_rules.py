@@ -362,6 +362,30 @@ def main():
         projects({"id": "z", "kind": "people", "state": "ready"}, referee="pass")
         check("project: a people target is none of this step's business", outreach.project_pr_jobs() == [])
 
+    with tempfile.TemporaryDirectory() as folder:  # weekly check: only a Review Panel pass is a candidate
+        setup(folder)
+        folder = Path(folder)
+        import outreach_weekly_check
+        outreach_weekly_check.TODAY = TODAY
+        review = folder / "review_panel"
+        review.mkdir()
+        job = {"id": "lab_prize_261101_1", "dept": "prize", "status": "done", "referee": "pass",
+               "novelty": "extension", "finished": "2026-11-24T10:00:00"}
+        outreach.RESEARCH_QUEUE.write_text(json.dumps({"jobs": [job]}), encoding="utf-8")
+        check("weekly check: a Referee pass with no Panel verdict is not a candidate",
+              not any(l.startswith("- CANDIDATE") for l in outreach_weekly_check.candidate_lines()),
+              str(outreach_weekly_check.candidate_lines()))
+        (review / "lab_panel_261101_1.md").write_text(
+            "| Some result | `lab_prize_261101_1` | extension | **fix** |\n", encoding="utf-8")
+        check("weekly check: a Panel fix is not a candidate",
+              not any(l.startswith("- CANDIDATE") for l in outreach_weekly_check.candidate_lines()),
+              str(outreach_weekly_check.candidate_lines()))
+        (review / "lab_panel_261101_1.md").write_text(
+            "| Some result | `lab_prize_261101_1` | extension | **pass** |\n", encoding="utf-8")
+        check("weekly check: a Panel pass with no spec is a candidate",
+              any(l.startswith("- CANDIDATE lab_prize_261101_1") for l in outreach_weekly_check.candidate_lines()),
+              str(outreach_weekly_check.candidate_lines()))
+
     print(f"\n{len(FAILURES)} failed" if FAILURES else "\nall checks passed")
     return 1 if FAILURES else 0
 
