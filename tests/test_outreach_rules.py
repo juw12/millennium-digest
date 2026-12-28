@@ -42,6 +42,7 @@ def setup(folder, policy_changes=None):
     """Points outreach at a temporary folder. Returns (spec path, sent list)."""
     folder = Path(folder)
     outreach.TODAY = TODAY
+    outreach.ROOT = folder
     outreach.POLICY = json.loads((HERE / "outreach_policy.json").read_text(encoding="utf-8"))
     outreach.POLICY.update(policy_changes or {})
     outreach.EXPERTS = {}
@@ -175,6 +176,11 @@ def main():
         outreach.POLICY["cowork"]["report_must_pass_referee"] = True
         offer()
         check("co-work: an offer with a finished report, after the cool-off, is allowed (no study plan needed)",
+              problems_for(spec_path, []) == [], str(problems_for(spec_path, [])))
+        offer(report="REPORT.md")
+        spec_path.write_text(json.dumps(dict(json.loads(spec_path.read_text(encoding="utf-8")),
+                                             evidence="outreach/a-EVIDENCE.json")), encoding="utf-8")
+        check("co-work: evidence and report paths written from the repo root resolve from any working folder",
               problems_for(spec_path, []) == [], str(problems_for(spec_path, [])))
         offer(written_days_ago=1)
         check("co-work: an offer written yesterday waits (cool-off)",

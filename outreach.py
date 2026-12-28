@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent  # research repo root; specs name evidence and reports from here
 POLICY = json.loads((HERE / "outreach_policy.json").read_text(encoding="utf-8"))
 EXPERTS_FILE = HERE / "experts.json"  # private, not in the public repo: a fresh clone starts with nobody
 EXPERTS = json.loads(EXPERTS_FILE.read_text(encoding="utf-8")) if EXPERTS_FILE.exists() else {}
@@ -63,13 +64,20 @@ def days_since(iso_date):
     return (TODAY - dt.date.fromisoformat(iso_date)).days
 
 
+def repo_path(path):
+    """A spec writes evidence, report and pre-registration paths from the research repo root; resolve them
+    there whatever folder the daily task starts in (the scheduled task starts in automation/)."""
+    p = Path(path)
+    return p if p.is_absolute() else ROOT / p
+
+
 def read_evidence(spec):
     """The spec's EVIDENCE.json as a dict, or None when it is missing or unreadable."""
     path = spec.get("evidence")
-    if not path or not Path(path).exists():
+    if not path or not repo_path(path).exists():
         return None
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return json.loads(repo_path(path).read_text(encoding="utf-8"))
     except ValueError:
         return None
 
@@ -159,15 +167,15 @@ def check_rules(spec, ledger, is_follow_up=False):
                 problems.append(f"topic {spec.get('topic')} is on hold until {held['hold_until']} (waiting for {held['to']})")
 
         evidence_file = spec.get("evidence")
-        if not evidence_file or not Path(evidence_file).exists():
+        if not evidence_file or not repo_path(evidence_file).exists():
             problems.append("no EVIDENCE.json for the study (pre-registration + gates)")
         else:
-            evidence = json.loads(Path(evidence_file).read_text(encoding="utf-8"))
+            evidence = json.loads(repo_path(evidence_file).read_text(encoding="utf-8"))
             question = POLICY.get("question_mail", {})
             if is_cowork(spec):  # an offer of finished work has its own evidence: the report, not a study plan
                 problems += cowork_problems(evidence, body)
             else:
-                if not Path(evidence.get("preregistration", "")).exists():
+                if not repo_path(evidence.get("preregistration", "")).exists():
                     problems.append("pre-registration file missing")
                 if evidence.get("kind") == "question" and question.get("allowed_before_all_gates"):
                     # A question may go out before the claim is settled, but only as a question: the steps it
@@ -203,7 +211,7 @@ def cowork_problems(evidence, body):
     rules = POLICY["cowork"]
     problems = []
     report = evidence.get("report", "")
-    if not evidence.get("work_done") or not report or not Path(report).exists():
+    if not evidence.get("work_done") or not report or not repo_path(report).exists():
         problems.append("co-work offer: the finished report of the lab's own work on their result is missing")
     if not evidence.get("their_public_source"):
         problems.append("co-work offer: no public source for the result of theirs that the lab worked on")
