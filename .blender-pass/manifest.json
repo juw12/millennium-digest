@@ -1,0 +1,16 @@
+{
+  "imports": [],
+  "scenes": [
+    {
+      "products": [
+        "lab/props.js"
+      ],
+      "source": "art/props/Props.blend"
+    }
+  ],
+  "version": 1,
+  "watch": [
+    "art/props/build_props.py",
+    "lab/arena.js"
+  ]
+}

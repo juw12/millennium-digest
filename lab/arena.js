@@ -225,12 +225,26 @@
     return mesh;
   }
 
+  /* The parts made in Blender (art/props/build_props.py), each with the size and origin it has here. */
+  var shapes = {};
+  function part(name) {
+    if (!shapes[name]) {
+      var data = window.LAB_PROPS[name];
+      var geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(data.p, 3));
+      geometry.setAttribute("normal", new THREE.Float32BufferAttribute(data.n, 3));
+      geometry.setIndex(data.i);
+      shapes[name] = geometry;
+    }
+    return shapes[name];
+  }
+
   function buildDesk(bot) {
     var group = new THREE.Group();
-    var top = shadowed(new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.12, 1.1), standard(THEME.deskTop)));
+    var top = shadowed(new THREE.Mesh(part("deskTop"), standard(THEME.deskTop)));
     top.position.y = 0.92;
     group.add(top);
-    var legGeometry = new THREE.BoxGeometry(0.1, 0.9, 0.9);
+    var legGeometry = part("deskLeg");
     [-1, 1].forEach(function (side) {
       var leg = shadowed(new THREE.Mesh(legGeometry, standard(THEME.desk)));
       leg.position.set(side * 1.0, 0.45, 0);
@@ -239,7 +253,7 @@
     var stripe = new THREE.Mesh(new THREE.BoxGeometry(2.21, 0.05, 1.11), standard(new THREE.Color(segColor(bot.color))));
     stripe.position.y = 0.99;
     group.add(stripe);
-    var monitor = shadowed(new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.7, 0.07), standard(THEME.ink, { roughness: 0.5 })));
+    var monitor = shadowed(new THREE.Mesh(part("monitor"), standard(THEME.ink, { roughness: 0.5 })));
     monitor.position.set(0, 1.45, -0.15);
     group.add(monitor);
     var screen = new THREE.Mesh(
@@ -269,13 +283,13 @@
   function buildBot(bot) {
     var group = new THREE.Group();
     var bodyColor = new THREE.Color(segColor(bot.color));
-    var body = shadowed(new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 0.55, 6, 16), standard(bodyColor, { roughness: 0.6 })));
+    var body = shadowed(new THREE.Mesh(part("body"), standard(bodyColor, { roughness: 0.6 })));
     body.position.y = 0.72;
     group.add(body);
-    var head = shadowed(new THREE.Mesh(new THREE.SphereGeometry(0.3, 24, 16), standard(THEME.head, { roughness: 0.5 })));
+    var head = shadowed(new THREE.Mesh(part("head"), standard(THEME.head, { roughness: 0.5 })));
     head.position.y = 1.42;
     group.add(head);
-    var visor = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.11, 0.05), standard(THEME.ink, { roughness: 0.3 }));
+    var visor = new THREE.Mesh(part("visor"), standard(THEME.ink, { roughness: 0.3 }));
     visor.position.set(0, 1.45, 0.27);
     group.add(visor);
     var eyeMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(moodColor(bot.mood)) });
@@ -292,7 +306,7 @@
     group.add(lamp);
     var arms = [];
     [-1, 1].forEach(function (side) {
-      var arm = shadowed(new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.32, 4, 8), standard(bodyColor, { roughness: 0.6 })));
+      var arm = shadowed(new THREE.Mesh(part("arm"), standard(bodyColor, { roughness: 0.6 })));
       arm.position.set(side * 0.42, 0.85, 0.05);
       group.add(arm);
       arms.push(arm);
@@ -309,10 +323,13 @@
 
   function buildTree(x, z, size) {
     var tree = new THREE.Group();
-    var trunk = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.09 * size, 0.12 * size, 0.9 * size, 8), standard(THEME.deskTop)));
+    var trunk = shadowed(new THREE.Mesh(part("trunk"), standard(THEME.deskTop)));
+    trunk.scale.setScalar(size);
     trunk.position.y = 0.45 * size;
     tree.add(trunk);
-    var crown = shadowed(new THREE.Mesh(new THREE.IcosahedronGeometry(0.62 * size, 0), standard(THEME.leaf, { flatShading: true })));
+    var crown = shadowed(new THREE.Mesh(part("crown"), standard(THEME.leaf, { flatShading: true })));
+    crown.scale.setScalar(size);
+    crown.rotation.y = x * 1.7 + z;
     crown.position.y = 1.25 * size;
     tree.add(crown);
     tree.position.set(x, 0, z);
@@ -408,7 +425,9 @@
     for (var s = 0; s < 14; s++) {
       var a = s * 2.39;
       var r = 12 + (s % 3) * 1.4;
-      var stone = shadowed(new THREE.Mesh(new THREE.DodecahedronGeometry(0.22 + (s % 4) * 0.07, 0), standard(THEME.stone, { flatShading: true })));
+      var stone = shadowed(new THREE.Mesh(part("stone"), standard(THEME.stone, { flatShading: true })));
+      stone.scale.setScalar(0.22 + (s % 4) * 0.07);
+      stone.rotation.y = s * 1.3;
       stone.position.set(Math.sin(a) * r, 0.12, Math.cos(a) * r);
       scene.add(stone);
     }
