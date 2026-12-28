@@ -1,0 +1,18 @@
+{
+  "blender": "5.3.1",
+  "inputs": {
+    ".blender-pass/manifest.json": "4e06faa9aab564f777c36a14dc3813b7369770efa95b24dfac9e156b2f2cfb16",
+    "art/props/Props.blend": "53d7ab074970714249e4336cf37a8c729f32413391fa3f85799aa4d99ef9a142",
+    "art/props/build_props.py": "2ef687bc8a15d6ff04e284dbde80de21704635df65347b2326ed3fd7cb904157",
+    "lab/arena.js": "6e40d942a0e74d67c38e5b350a55059cad9213fdf58367aafab0e4cd0dbc8838",
+    "lab/props.js": "b3a31377d77da93ea859d3d3895e53450b8a9511f4527bad5e97ddd7d8b0f842"
+  },
+  "opened": {
+    "art/props/Props.blend": {
+      "mesh_objects": 10,
+      "triangles": 2869,
+      "vertices": 1466
+    }
+  },
+  "schema": 1
+}
